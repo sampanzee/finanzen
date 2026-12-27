@@ -1,0 +1,176 @@
+/* Finanzen – Rechenlogik (wird von der App und von den Tests benutzt). */
+(function (root) {
+  'use strict';
+
+  // Monate als „JJJJ-MM“; intern als fortlaufende Zahl gerechnet
+  const idx = (s) => { const [y, m] = String(s).split('-').map(Number); return y * 12 + (m - 1); };
+  const ymOf = (i) => `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`;
+  const addMonths = (s, n) => ymOf(idx(s) + n);
+  const calMonth = (s) => (idx(s) % 12) + 1;
+  const isYm = (s) => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
+  const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+  const has = (v) => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v));
+
+  // Wert aus einer Verlaufsliste [{from, v}], der in Monat s gilt
+  function valueAt(list, s) {
+    let best = null;
+    for (const e of list || []) {
+      if (!isYm(e.from) || e.from > s) continue;
+      if (!best || e.from >= best.from) best = e;
+    }
+    return best ? num(best.v) : null;
+  }
+
+  // Fixkosten-Posten: Rate, Fälligkeit und Abbuchung in einem Monat
+  // interval: 1 monatlich, 3 vierteljährlich, 6 halbjährlich, 12 jährlich, 0 individuell
+  function fixInfo(item, s) {
+    const amount = valueAt(item.amounts, s);
+    if (amount === null || (isYm(item.end) && s > item.end)) return { rate: 0, due: false, amount: 0 };
+    const iv = Number(item.interval) || 0;
+    if (iv <= 0) return { rate: amount, due: false, amount };
+    const cm = calMonth(s);
+    const d = Number(item.due) || 12;
+    const due = iv === 1 || (((cm - d) % iv) + iv) % iv === 0;
+    return { rate: amount / iv, due, amount };
+  }
+  function potRate(pot, s) {
+    if (isYm(pot.end) && s > pot.end) return 0;
+    return valueAt(pot.rates, s) || 0;
+  }
+  // Buchung: Entnahme minus, Einzahlung plus, Korrektur wie eingegeben
+  function bookDelta(b) {
+    const a = num(b.amount);
+    if (b.type === 'out') return -Math.abs(a);
+    if (b.type === 'in') return Math.abs(a);
+    return a;
+  }
+
+  function createModel(records) {
+    const by = { fix: [], pot: [], month: {}, exp: [], book: [] };
+    let settings = null;
+    for (const r of records) {
+      if (!r || !r.data) continue;
+      const d = { ...r.data, id: r.id };
+      if (r.kind === 'settings') settings = d;
+      else if (r.kind === 'month') { if (isYm(d.month)) by.month[d.month] = d; }
+      else if (by[r.kind]) by[r.kind].push(d);
+    }
+    const sortFn = (a, b) => (num(a.order) - num(b.order)) || String(a.name || '').localeCompare(String(b.name || ''), 'de');
+    by.fix.sort(sortFn);
+    by.pot.sort(sortFn);
+    const s = settings || {};
+    const start = isYm(s.start) ? s.start : null;
+    const incomes = Array.isArray(s.incomes) ? s.incomes : [];
+    const persons = { a: (s.persons && s.persons.a) || 'Person 1', b: (s.persons && s.persons.b) || 'Person 2' };
+
+    // Buchungen je Ziel und Monat
+    const bookIdx = new Map();
+    for (const b of by.book) {
+      if (!isYm(b.month) || !b.target) continue;
+      const key = `${b.target}|${b.month}`;
+      bookIdx.set(key, (bookIdx.get(key) || 0) + bookDelta(b));
+    }
+    const booked = (id, m) => bookIdx.get(`${id}|${m}`) || 0;
+
+    // Kontostand-Verläufe (Stand am Monatsende), zwischengespeichert
+    const series = new Map();
+    function balance(item, kind, s2) {
+      if (!start || s2 < start) return num(item.start);
+      let ser = series.get(item.id);
+      if (!ser) { ser = { upto: idx(start) - 1, vals: [], bal: num(item.start) }; series.set(item.id, ser); }
+      while (ser.upto < idx(s2)) {
+        ser.upto += 1;
+        const m = ymOf(ser.upto);
+        if (kind === 'fix') {
+          const f = fixInfo(item, m);
+          ser.bal += f.rate - (f.due ? f.amount : 0);
+        } else {
+          ser.bal += potRate(item, m);
+        }
+        ser.bal += booked(item.id, m);
+        ser.vals.push(ser.bal);
+      }
+      return ser.vals[idx(s2) - idx(start)];
+    }
+
+    // Einnahmen: eigener Wert, sonst (bei „läuft weiter“) Wert vom Vormonat
+    function incomeOwn(line, m) {
+      const rec = by.month[m];
+      const v = rec && rec.inc ? rec.inc[line.id] : undefined;
+      return has(v) ? num(v) : null;
+    }
+    function income(line, m) {
+      const own = incomeOwn(line, m);
+      if (own !== null) return { value: own, carried: false };
+      if (!line.carry) return { value: 0, carried: false };
+      let i = idx(m);
+      const lo = start ? idx(start) : i;
+      while (i > lo) {
+        i -= 1;
+        const v = incomeOwn(line, ymOf(i));
+        if (v !== null) return { value: v, carried: true };
+      }
+      return { value: num(line.def), carried: true };
+    }
+    function hhOf(m) {
+      const own = (rec) => (rec && has(rec.hh) ? num(rec.hh) : null);
+      const o = own(by.month[m]);
+      if (o !== null) return { value: o, carried: false };
+      let i = idx(m);
+      const lo = start ? idx(start) : i;
+      while (i > lo) {
+        i -= 1;
+        const v = own(by.month[ymOf(i)]);
+        if (v !== null) return { value: v, carried: true };
+      }
+      return { value: num(s.hhDefault), carried: true };
+    }
+
+    function month(m) {
+      const inc = incomes.map((line) => ({ line, ...income(line, m) }));
+      const incA = inc.filter((x) => x.line.person === 'a').reduce((t, x) => t + x.value, 0);
+      const incB = inc.filter((x) => x.line.person === 'b').reduce((t, x) => t + x.value, 0);
+      const salaryIn = inc.some((x) => !x.line.carry && !x.carried && x.value > 0);
+      const fixItems = by.fix.map((it) => ({ item: it, ...fixInfo(it, m) }));
+      const fix = fixItems.reduce((t, x) => t + x.rate, 0);
+      const spar = by.pot.reduce((t, p) => t + potRate(p, m), 0);
+      const potIds = new Set(by.pot.map((p) => p.id));
+      const fixIds = new Set(by.fix.map((p) => p.id));
+      const ins = by.book.filter((b) => b.month === m && b.type === 'in');
+      const extraSpar = ins.filter((b) => potIds.has(b.target)).reduce((t, b) => t + Math.abs(num(b.amount)), 0);
+      const extraFix = ins.filter((b) => fixIds.has(b.target)).reduce((t, b) => t + Math.abs(num(b.amount)), 0);
+      const hh = hhOf(m);
+      const exps = by.exp.filter((e) => e.month === m);
+      const auslA = exps.filter((e) => e.person === 'a').reduce((t, e) => t + num(e.amount), 0);
+      const auslB = exps.filter((e) => e.person === 'b').reduce((t, e) => t + num(e.amount), 0);
+      const total = incA + incB;
+      const rest = total - fix - extraFix - spar - extraSpar - hh.value - auslA - auslB;
+      const tg = rest / 2;
+      const ausgleich = incB - auslB - tg; // positiv: B überweist an A
+      const sollH = by.fix.reduce((t, it) => t + balance(it, 'fix', m), 0);
+      const potsBal = by.pot.reduce((t, p) => t + balance(p, 'pot', m), 0);
+      const tagesgeld = by.pot.reduce((t, p) => t + num(p.tr), 0);
+      const rec = by.month[m] || {};
+      return {
+        m, inc, incA, incB, total, salaryIn,
+        fix, extraFix, spar, extraSpar, hh: hh.value, hhCarried: hh.carried,
+        exps, auslA, auslB, rest, tg, ausgleich,
+        toHaushalt: fix + extraFix, toSpar: spar + extraSpar,
+        aKeeps: tg + auslA,
+        dues: fixItems.filter((x) => x.due && Number(x.item.interval) > 1),
+        sollH, potsBal, tagesgeld, sollS: potsBal - tagesgeld,
+        istH: has(rec.istH) ? num(rec.istH) : null, istS: has(rec.istS) ? num(rec.istS) : null,
+      };
+    }
+
+    return {
+      settings: s, start, persons, incomes, fix: by.fix, pot: by.pot, months: by.month, exp: by.exp, book: by.book,
+      balance, month, fixInfo, potRate,
+      bookingsFor: (id) => by.book.filter((b) => b.target === id),
+    };
+  }
+
+  const api = { idx, ymOf, addMonths, calMonth, isYm, valueAt, fixInfo, potRate, bookDelta, createModel };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.FinCalc = api;
+}(typeof self !== 'undefined' ? self : this));

@@ -1,0 +1,11 @@
+services:
+  finanzen:
+    image: ghcr.io/sampanzee/finanzen:latest
+    container_name: finanzen
+    restart: unless-stopped
+    ports:
+      - "3095:3000"
+    volumes:
+      - /volume1/docker/finanzen/data:/data
+    environment:
+      - TZ=Europe/Berlin
