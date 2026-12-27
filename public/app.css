@@ -276,3 +276,6 @@ small.inl { display: inline; }
 .plan > div > :not(:first-child) { text-align: right; }
 .plan-h { font-weight: 700; color: var(--muted); font-size: 12px; }
 .plan .zbrow { background: var(--c-soft); border-radius: 6px; }
+
+.linkcard { display: flex; align-items: center; justify-content: space-between; font-weight: 600; padding: 12px 16px; }
+.linkcard svg { width: 18px; height: 18px; }

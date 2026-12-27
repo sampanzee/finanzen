@@ -5,6 +5,13 @@ const C = window.FinCalc;
 // ---------------------------------------------------------------- Was ist neu
 const CHANGELOG = [
   {
+    version: '1.3.1',
+    title: 'Fixkosten ruhiger',
+    items: [
+      ['🏠', 'Auf der Fixkosten-Seite steht nur noch ein Link zu den Krediten – ohne Restschuld.'],
+    ],
+  },
+  {
     version: '1.3.0',
     title: 'Kredite',
     items: [
@@ -622,8 +629,8 @@ function loanTeaserInner() {
     <a class="btn wide" href="#/kredite">Zu den Krediten</a>`;
 }
 function loanTeaser() {
-  if (!model.loans.length) return `<section class="card"><div class="h2row"><h2>Kredite</h2><a class="btn small" href="#/kredite">Öffnen</a></div><p class="muted small">Noch keine Kredite eingetragen.</p></section>`;
-  return `<section class="card"><h2>Kredite</h2>${loanTeaserInner()}</section>`;
+  // bewusst ohne Beträge – die Restschuld steht erst im Kreditbereich
+  return `<a class="card linkcard" href="#/kredite"><span>🏠 Kredite</span><span class="muted">${ICON.right}</span></a>`;
 }
 function viewLoans() {
   const now = todayYm();
