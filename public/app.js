@@ -5,6 +5,15 @@ const C = window.FinCalc;
 // ---------------------------------------------------------------- Was ist neu
 const CHANGELOG = [
   {
+    version: '1.2.0',
+    title: 'Auswertung & Kategorien',
+    items: [
+      ['📊', 'Neuer Reiter „Auswertung“: Ø Netto der letzten 12 Monate, Jahresnetto, wohin das Geld geht, Sparquote, Fixkosten nach Kategorien, Entnahmen aus den Töpfen und Taschengeld-Verlauf.'],
+      ['🗂️', 'Fixkosten haben jetzt Kategorien. Die Liste ist danach gruppiert, Kategorien verwaltet ihr unter Einstellungen.'],
+      ['📅', 'In den Einstellungen könnt ihr das Ø Netto vom Vorjahr eintragen – damit stimmt der 12-Monats-Schnitt sofort.'],
+    ],
+  },
+  {
     version: '1.1.0',
     title: 'Tagesgeld einfacher',
     items: [
@@ -30,6 +39,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const EUR = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
 const NUM = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const NUM1 = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
 const eur = (v) => EUR.format(Math.round((Number(v) || 0) * 100) / 100 + 0);
 const plain = (v) => (v === null || v === undefined || v === '' ? '' : NUM.format(Number(v)));
 function parseMoney(s) {
@@ -64,6 +74,8 @@ const ICON = {
   cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
   pig: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7c-1-1.5-3.3-3-7-3-5 0-8 3-8 7 0 2 1 3.5 2 4.5V20h3v-2h4v2h3v-3c1.2-.6 2.2-1.5 2.7-2.5H21v-4h-1.5c-.2-.6-.5-1.2-.5-1.5z"/><path d="M16 10h.01"/></svg>',
   receipt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v18l2.5-1.5L10 21l2-1.5 2 1.5 2.5-1.5L19 21V3l-2.5 1.5L14 3l-2 1.5L10 3 7.5 4.5z"/><path d="M9 9h6M9 13h6"/></svg>',
+  chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v3M12 10v8M17 6v12"/></svg>',
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>',
   list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>',
 };
@@ -168,7 +180,42 @@ async function sync() {
     if (again) { again = false; setTimeout(sync, 50); }
   }
 }
+const DEFAULT_CATS = [
+  ['c-auto', 'Auto', /kfz|opel|toyota/i],
+  ['c-haus', 'Haus & Wohnen', /hauskredit|grundsteuer|gebäudevers|wasser|abfall|strom|\bgas\b|telefon|internet/i],
+  ['c-kinder', 'Kinder', /hort|schulgeld|gitarre|musikschule|mensa|kleidung kinder|taschengeld kinder|klassenkasse|elternarbeit|lebara|kieferorth/i],
+  ['c-vers', 'Versicherungen & Vorsorge', /^bu\b|bu-|conti|rlv|wwk|hausrat|haftpflicht|unfall|adac/i],
+  ['c-abo', 'Beiträge & Abos', /ärztekammer|\bdba\b|tsv|rundfunk|prime/i],
+  ['c-ges', 'Gesundheit', /gesundheit|kontaktlinsen/i],
+  ['c-sonst', 'Sonstiges', /reserve/i],
+];
+const CAT_ORDER = ['c-haus', 'c-kinder', 'c-vers', 'c-auto', 'c-abo', 'c-ges', 'c-sonst'];
+function changeMany(list) {
+  for (const { kind, id, data } of list) {
+    recs[id] = { id, kind, data };
+    outbox = outbox.filter((o) => o.id !== id);
+    outbox.push({ id, kind, data, deleted: false });
+  }
+  persist();
+  rebuild();
+  render();
+  sync();
+}
 function migrate() {
+  // 1.2: Kategorien für Fixkosten vorbelegen
+  if (recs.settings && !Array.isArray(recs.settings.data.categories)) {
+    const cats = CAT_ORDER.map((id) => { const c = DEFAULT_CATS.find((x) => x[0] === id); return { id, name: c[1] }; });
+    const list = [{ kind: 'settings', id: 'settings', data: { ...recs.settings.data, categories: cats } }];
+    for (const f of model.fix) {
+      if (f.cat) continue;
+      const hit = DEFAULT_CATS.find((c) => c[2].test(f.name || ''));
+      if (!hit) continue;
+      const data = { ...recs[f.id].data, cat: hit[0] };
+      list.push({ kind: 'fix', id: f.id, data });
+    }
+    changeMany(list);
+    return;
+  }
   // 1.1: Tagesgeld nicht mehr pro Topf, sondern als ein Betrag
   if (recs.settings && !model.tgMigrated && model.pot.some((p) => Number(p.tr))) {
     saveSettings({ tgStart: Math.round(model.tgStart * 100) / 100 });
@@ -195,6 +242,7 @@ const TABS = [
   ['toepfe', 'Töpfe', ICON.pig],
   ['auslagen', 'Auslagen', ICON.receipt],
   ['fixkosten', 'Fixkosten', ICON.list],
+  ['auswertung', 'Auswertung', ICON.chart],
 ];
 function monthBar() {
   const m = curMonth();
@@ -230,6 +278,7 @@ function render() {
       case 'topf': html = viewPot(r.arg); break;
       case 'auslagen': html = viewExpenses(); break;
       case 'fixkosten': html = viewFix(); break;
+      case 'auswertung': html = viewStats(); break;
       case 'einstellungen': html = viewSettings(); break;
       default: html = viewMonth();
     }
@@ -506,12 +555,155 @@ function viewFix() {
     </section>
     <section class="card">
       <div class="h2row"><h2>Posten</h2><button class="btn small" data-action="fix-new">${ICON.plus}Posten</button></div>
-      ${model.fix.map((f) => {
-        const info = model.fixInfo(f, m);
-        return `<button class="pot tap" data-action="fix-edit" data-id="${esc(f.id)}">
+      ${fixGroups().map((g) => {
+        const sub = g.items.reduce((t, f) => t + model.fixInfo(f, m).rate, 0);
+        return `<div class="grp catgrp"><span>${esc(g.name)}</span><span>${eur(sub)}</span></div>` + g.items.map((f) => {
+          const info = model.fixInfo(f, m);
+          return `<button class="pot tap" data-action="fix-edit" data-id="${esc(f.id)}">
           <div><b>${esc(f.name)}</b><small>${esc(fixSub(f, m))}</small></div>
           <span class="right"><b>${eur(info.rate)}</b><small>pro Monat</small></span></button>`;
+        }).join('');
       }).join('') || '<p class="muted small">Noch keine Fixkosten.</p>'}
+    </section>
+  </div>`;
+}
+
+function fixGroups() {
+  const groups = model.categories.map((c) => ({ id: c.id, name: c.name, items: [] }));
+  const none = { id: '', name: 'Ohne Kategorie', items: [] };
+  for (const f of model.fix) {
+    const g = groups.find((x) => x.id === f.cat) || none;
+    g.items.push(f);
+  }
+  return [...groups, none].filter((g) => g.items.length);
+}
+
+// ---------------------------------------------------------------- Ansicht: Auswertung
+const pct = (v, tot) => (tot > 0 ? `${Math.round((v / tot) * 100)} %` : '–');
+function columns(items, fmt = eur) {
+  const max = Math.max(1, ...items.map((it) => it.parts.reduce((t, p) => t + Math.max(0, p.v), 0)));
+  return `<div class="cols">${items.map((it) => {
+    const tot = it.parts.reduce((t, p) => t + Math.max(0, p.v), 0);
+    return `<div class="col" title="${esc(it.title || '')}"><div class="col-bar">${it.parts.map((p) => `<i class="${p.cls}" style="height:${(Math.max(0, p.v) / max) * 100}%"></i>`).join('')}</div>
+      <span class="col-l ${it.dim ? 'dim' : ''}">${esc(it.label)}</span>${it.showVal ? `<span class="col-v">${fmt(tot)}</span>` : ''}</div>`;
+  }).join('')}</div>`;
+}
+function hbars(rows, total) {
+  const max = Math.max(1, ...rows.map((r) => r.v));
+  return rows.map((r) => `<div class="hbar"><div class="hbar-top"><span>${esc(r.label)}</span><span>${eur(r.v)}${total ? ` <small class="inl">${pct(r.v, total)}</small>` : ''}</span></div>
+    <div class="hbar-track"><i class="${r.cls || ''}" style="width:${(r.v / max) * 100}%"></i></div></div>`).join('');
+}
+function viewStats() {
+  const m = curMonth();
+  const mode = prefs.statRange === 'year' ? 'year' : '12';
+  const y = m.slice(0, 4);
+  const from = mode === 'year' ? `${y}-01` : C.addMonths(m, -11);
+  const to = mode === 'year' ? `${y}-12` : m;
+  const A = model.analyze(from, to);
+  const n = A.real.length;
+  const s = S();
+  const prevYear = model.start ? Number(model.start.slice(0, 4)) - 1 : Number(y) - 1;
+  const prev = s.avgPrev || {};
+  const pa = Number(prev.a) || 0;
+  const pb = Number(prev.b) || 0;
+  const a = P('a');
+  const b = P('b');
+  let incomeBlock;
+  if (mode === '12') {
+    const fill = 12 - n;
+    const useFill = fill > 0 && (pa || pb);
+    const avgA = useFill ? (A.salA + fill * pa) / 12 : (n ? A.salA / n : 0);
+    const avgB = useFill ? (A.salB + fill * pb) / 12 : (n ? A.salB / n : 0);
+    incomeBlock = `
+      <div class="kpis">
+        <div><small>Ø Netto ${a}</small><b>${eur(avgA)}</b></div>
+        <div><small>Ø Netto ${b}</small><b>${eur(avgB)}</b></div>
+        <div class="wide"><small>Ø Netto zusammen</small><b>${eur(avgA + avgB)}</b></div>
+      </div>
+      <p class="muted small">${n} von 12 Monaten mit eingetragenen Gehältern${useFill ? `, die übrigen ${fill} mit Ø ${prevYear} aufgefüllt` : (fill > 0 && n ? ' – Ø nur aus diesen Monaten' : '')}.${!pa && !pb && fill > 0 ? ` Tipp: Ø Netto ${prevYear} in den Einstellungen eintragen.` : ''}</p>`;
+  } else {
+    const avgA = n ? A.salA / n : 0;
+    const avgB = n ? A.salB / n : 0;
+    const cmp = (avg, p) => (p && n ? ` <small class="inl ${avg >= p ? 'pos' : 'neg'}">${avg >= p ? '+' : ''}${NUM1.format(((avg - p) / p) * 100)} % zu ${prevYear}</small>` : '');
+    incomeBlock = `
+      <div class="kpis">
+        <div><small>Netto ${a} ${y}</small><b>${eur(A.salA)}</b></div>
+        <div><small>Netto ${b} ${y}</small><b>${eur(A.salB)}</b></div>
+        <div><small>Ø / Monat ${a}</small><b>${eur(avgA)}</b>${String(y) > String(prevYear) ? cmp(avgA, pa) : ''}</div>
+        <div><small>Ø / Monat ${b}</small><b>${eur(avgB)}</b>${String(y) > String(prevYear) ? cmp(avgB, pb) : ''}</div>
+      </div>
+      <p class="muted small">${n} von 12 Monaten mit eingetragenen Gehältern.</p>`;
+  }
+  const salCols = A.rows.map((r) => ({
+    label: MSHORT[C.calMonth(r.m) - 1].slice(0, 1), dim: !r.real, title: monthName(r.m),
+    parts: r.real ? [{ v: r.salA, cls: 'ca' }, { v: r.salB, cls: 'cb' }] : [],
+  }));
+  const realSorted = A.real.slice().sort((x, z) => (x.salA + x.salB) - (z.salA + z.salB));
+  const lo = realSorted[0];
+  const hi = realSorted[realSorted.length - 1];
+  const d = A.dist;
+  const distRows = [
+    { label: 'Fixkosten', v: d.fix, cls: 'k1' },
+    { label: 'Sparen', v: d.spar, cls: 'k2' },
+    { label: 'Haushaltsgeld', v: d.hh, cls: 'k3' },
+    { label: 'Auslagen', v: d.ausl, cls: 'k4' },
+    { label: 'Taschengeld', v: d.tg, cls: 'k5' },
+  ];
+  const catTotal = A.catCost.reduce((t, c) => t + c.cost, 0);
+  const months = A.rows.filter((r) => r.active).length;
+  const w = A.wealth;
+  const wFirst = w[0];
+  const wLast = w[w.length - 1];
+  return `${header('Auswertung', { month: true })}
+  <div class="content">
+    <div class="seg stat-seg">${[['12', 'Letzte 12 Monate'], ['year', `Jahr ${y}`]].map(([k, l]) => `<button data-action="stat-range" data-v="${k}" class="${mode === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <p class="muted small center">${monthName(from)} – ${monthName(to)}</p>
+
+    <section class="card">
+      <h2>Einkommen (Netto-Gehalt)</h2>
+      ${incomeBlock}
+      ${columns(salCols)}
+      <div class="legend"><span><i class="ca"></i>${a}</span><span><i class="cb"></i>${b}</span></div>
+      ${lo && n > 1 ? `<p class="muted small">Stärkster Monat: ${monthName(hi.m)} (${eur(hi.salA + hi.salB)}) · schwächster: ${monthName(lo.m)} (${eur(lo.salA + lo.salB)})</p>` : ''}
+      ${n ? `<p class="muted small">Alle Einnahmen inkl. Kindergeld, Rente: Ø ${eur((A.incA + A.incB) / n)} pro Monat</p>` : ''}
+    </section>
+
+    <section class="card">
+      <h2>Wohin das Geld geht</h2>
+      ${n ? `
+        <div class="stack">${distRows.map((r) => `<i class="${r.cls}" style="width:${d.income > 0 ? Math.max(0, r.v) / d.income * 100 : 0}%"></i>`).join('')}</div>
+        ${distRows.map((r) => `<div class="line"><span><i class="sw ${r.cls}"></i>${r.label}</span><span>${eur(r.v)} <small class="inl">${pct(r.v, d.income)}</small></span></div>`).join('')}
+        <div class="line sum"><span>Einnahmen gesamt</span><b>${eur(d.income)}</b></div>
+        <div class="kpis one"><div><small>Sparquote</small><b>${pct(d.spar, d.income)}</b></div></div>
+        <p class="muted small">Aus ${n} abgerechneten Monaten.</p>`
+        : '<p class="muted small">Noch keine abgerechneten Monate in diesem Zeitraum.</p>'}
+    </section>
+
+    <section class="card">
+      <h2>Fixkosten nach Kategorien</h2>
+      ${months ? `${hbars(A.catCost.map((c) => ({ label: c.name, v: c.cost, cls: 'k1' })), catTotal)}
+        <div class="line sum"><span>Summe ${months} Monate</span><b>${eur(catTotal)}</b></div>
+        <div class="grp">Größte Posten</div>
+        ${A.itemCost.slice(0, 6).map((x) => `<div class="line small"><span>${esc(x.item.name)}</span><span>${eur(x.cost)}</span></div>`).join('')}`
+        : '<p class="muted small">Keine Daten in diesem Zeitraum.</p>'}
+    </section>
+
+    <section class="card">
+      <h2>Töpfe</h2>
+      ${w.length ? `${columns(w.map((x) => ({ label: MSHORT[C.calMonth(x.m) - 1].slice(0, 1), title: monthName(x.m), parts: [{ v: x.pots - x.tg, cls: 'k2' }, { v: x.tg, cls: 'k2b' }] })))}
+        <div class="legend"><span><i class="k2"></i>Sparkonto</span><span><i class="k2b"></i>Tagesgeld</span></div>
+        <div class="line"><span>Stand ${monthName(wLast.m)}</span><b>${eur(wLast.pots)}</b></div>
+        ${w.length > 1 ? `<div class="line"><span>Veränderung seit ${monthName(wFirst.m)}</span><span class="${wLast.pots - wFirst.pots < 0 ? 'neg' : 'pos'}">${wLast.pots - wFirst.pots >= 0 ? '+' : ''}${eur(wLast.pots - wFirst.pots)}</span></div>` : ''}
+        <div class="grp">Entnommen im Zeitraum</div>
+        ${A.withdrawals.length ? A.withdrawals.map((x) => `<a class="line small" href="#/topf/${esc(x.item.id)}"><span>${esc(x.item.name)}</span><span>${eur(x.out)}</span></a>`).join('') : '<p class="muted small">Keine Entnahmen.</p>'}`
+        : '<p class="muted small">Keine Daten in diesem Zeitraum.</p>'}
+    </section>
+
+    <section class="card">
+      <h2>Taschengeld je Person</h2>
+      ${n ? `<div class="kpis one"><div><small>Ø pro Monat</small><b>${eur(A.tgSum / n)}</b></div></div>
+        ${columns(A.rows.map((r) => ({ label: MSHORT[C.calMonth(r.m) - 1].slice(0, 1), dim: !r.real, title: monthName(r.m), parts: r.real ? [{ v: r.r.tg, cls: 'k5' }] : [] })))}`
+        : '<p class="muted small">Noch keine abgerechneten Monate.</p>'}
     </section>
   </div>`;
 }
@@ -536,6 +728,23 @@ function viewSettings() {
         <input class="money" inputmode="decimal" data-set="tg" value="${esc(plain(model.tgStart))}"></label>
       <label class="field"><span>Haushaltsgeld (Standard)</span>
         <input class="money" inputmode="decimal" data-set="hh" value="${esc(plain(s.hhDefault))}"></label>
+    </section>
+
+    <section class="card">
+      <h2>Ø Netto-Gehalt ${model.start ? Number(model.start.slice(0, 4)) - 1 : ''}</h2>
+      <p class="muted small">Für die Auswertung: füllt den 12-Monats-Schnitt auf, solange es noch nicht 12 eingetragene Monate gibt.</p>
+      <label class="row"><span>${P('a')}</span><input class="money" inputmode="decimal" data-set="prevA" value="${esc(plain((s.avgPrev || {}).a))}"></label>
+      <label class="row"><span>${P('b')}</span><input class="money" inputmode="decimal" data-set="prevB" value="${esc(plain((s.avgPrev || {}).b))}"></label>
+    </section>
+
+    <section class="card">
+      <div class="h2row"><h2>Kategorien</h2><button class="btn small" data-action="cat-add">${ICON.plus}Kategorie</button></div>
+      ${model.categories.map((c, i) => `<div class="catline">
+        <input data-cat-name="${i}" value="${esc(c.name)}" aria-label="Kategorie">
+        <span class="muted small">${model.fix.filter((f) => f.cat === c.id).length}</span>
+        <button class="iconbtn" data-action="cat-up" data-i="${i}" aria-label="Nach oben" ${i ? '' : 'disabled'}>${ICON.up}</button>
+        <button class="iconbtn" data-action="cat-del" data-i="${i}" aria-label="Löschen">${ICON.x}</button>
+      </div>`).join('') || '<p class="muted small">Noch keine Kategorien.</p>'}
     </section>
 
     <section class="card">
@@ -591,6 +800,11 @@ function saveSettings(patch) {
   const cur = { ...(recs.settings ? recs.settings.data : {}), ...patch };
   change('settings', 'settings', cur);
 }
+function setCats(fn) {
+  const list = (S().categories || []).map((x) => ({ ...x }));
+  fn(list);
+  saveSettings({ categories: list });
+}
 function setIncomes(fn) {
   const list = (S().incomes || []).map((x) => ({ ...x }));
   fn(list);
@@ -627,12 +841,18 @@ document.addEventListener('change', (e) => {
       saveSettings({ persons });
     } else if (d.set === 'start' && C.isYm(t.value)) {
       saveSettings({ start: t.value });
+    } else if (d.set === 'prevA' || d.set === 'prevB') {
+      const avgPrev = { ...(S().avgPrev || {}) };
+      avgPrev[d.set === 'prevA' ? 'a' : 'b'] = parseMoney(t.value) || 0;
+      saveSettings({ avgPrev });
     } else if (d.set === 'tg') {
       saveSettings({ tgStart: parseMoney(t.value) || 0 });
     } else if (d.set === 'hh') {
       saveSettings({ hhDefault: parseMoney(t.value) || 0 });
     }
     void s;
+  } else if (d.catName !== undefined) {
+    setCats((l) => { l[d.catName].name = t.value.trim() || 'Kategorie'; });
   } else if (d.incLabel !== undefined) {
     setIncomes((l) => { l[d.incLabel].label = t.value.trim() || 'Einnahme'; });
   } else if (d.incPerson !== undefined) {
@@ -877,6 +1097,9 @@ function fixSheet(id) {
   const iv = fx ? Number(fx.interval) : 1;
   openSheet(fx ? 'Posten bearbeiten' : 'Neuer Posten', `
     ${field('Name', `<input name="name" value="${esc(fx ? fx.name : '')}" ${fx ? '' : 'autofocus'} autocomplete="off">`)}
+    ${field('Kategorie', `<select name="cat">${model.categories.map((c) => `<option value="${esc(c.id)}" ${fx && fx.cat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+      <option value="" ${!fx || !model.categories.some((c) => c.id === fx.cat) ? 'selected' : ''}>Ohne Kategorie</option><option value="__new">+ Neue Kategorie…</option></select>`)}
+    <div class="newcat" hidden>${field('Name der neuen Kategorie', '<input name="newcat" autocomplete="off">')}</div>
     ${field('Intervall', `<select name="interval">${[[1, 'monatlich'], [3, 'vierteljährlich'], [6, 'halbjährlich'], [12, 'jährlich'], [0, 'individuell (monatlich zurücklegen)']].map(([k, l]) => `<option value="${k}" ${iv === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
     <div class="due-wrap">${field('Abbuchung im', `<select name="due">${MONTHS.map((n, i) => `<option value="${i + 1}" ${Number(fx ? fx.due : 1) === i + 1 ? 'selected' : ''}>${n}</option>`).join('')}</select>`, 'Bei vierteljährlich/halbjährlich: einer der Abbuchungsmonate')}</div>
     ${field('Betrag', moneyField('amount', curAmt), 'Bei individuell: Betrag, der jeden Monat zurückgelegt wird')}
@@ -890,8 +1113,14 @@ function fixSheet(id) {
     const name = need(f.name.value.trim(), 'Bitte einen Namen eingeben');
     const amount = need(parseMoney(f.amount.value), 'Bitte einen Betrag eingeben');
     const interval = Number(f.interval.value);
+    let cat = f.cat.value;
+    if (cat === '__new') {
+      const nm = need(f.newcat.value.trim(), 'Bitte einen Namen für die neue Kategorie eingeben');
+      cat = uid('c');
+      setCats((l) => l.push({ id: cat, name: nm }));
+    }
     change('fix', fx ? fx.id : uid('f'), {
-      ...(fx || {}), id: undefined, name, interval, due: interval > 1 ? Number(f.due.value) : null,
+      ...(fx || {}), id: undefined, cat, name, interval, due: interval > 1 ? Number(f.due.value) : null,
       amounts: upsertFrom(fx ? fx.amounts : [], f.from.value, amount),
       start: parseMoney(f.start.value) || 0, end: f.end.value || null, note: f.note.value.trim(),
       order: fx ? fx.order : nextOrder(model.fix),
@@ -902,6 +1131,7 @@ function fixSheet(id) {
     preview: (f) => {
       const ivv = Number(f.interval.value);
       $('.due-wrap', f).hidden = !(ivv > 1);
+      $('.newcat', f).hidden = f.cat.value !== '__new';
       const amt = parseMoney(f.amount.value) || 0;
       const rate = ivv > 0 ? amt / ivv : amt;
       return `<div class="pv"><span>Monatlich zurücklegen</span><b>${eur(rate)}</b></div>`;
@@ -968,6 +1198,10 @@ document.addEventListener('click', (e) => {
     case 'book-new': bookSheet(el.dataset.id, el.dataset.type); break;
     case 'book-edit': bookSheet(null, null, el.dataset.id); break;
     case 'tg-new': tgSheet(null); break;
+    case 'stat-range': prefs.statRange = el.dataset.v; savePrefs(); render(); break;
+    case 'cat-add': setCats((l) => l.push({ id: uid('c'), name: 'Neue Kategorie' })); break;
+    case 'cat-up': setCats((l) => { const i = Number(el.dataset.i); if (i > 0) [l[i - 1], l[i]] = [l[i], l[i - 1]]; }); break;
+    case 'cat-del': if (confirm('Kategorie löschen? Die Posten darin landen unter „Ohne Kategorie“.')) setCats((l) => l.splice(Number(el.dataset.i), 1)); break;
     case 'tg-edit': tgSheet(el.dataset.id); break;
     case 'pot-new': potSheet(null); break;
     case 'pot-edit': potSheet(el.dataset.id); break;

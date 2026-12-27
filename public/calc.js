@@ -45,6 +45,7 @@
     return a;
   }
 
+  const C_delta = (b) => bookDelta(b);
   function createModel(records) {
     const by = { fix: [], pot: [], month: {}, exp: [], book: [] };
     let settings = null;
@@ -173,7 +174,60 @@
       };
     }
 
+    // ---------------- Auswertung
+    const cats = Array.isArray(s.categories) ? s.categories : [];
+    const catName = (id) => { const c = cats.find((x) => x.id === id); return c ? c.name : 'Ohne Kategorie'; };
+    const salaryOf = (r, p) => r.inc.filter((x) => x.line.person === p && !x.line.carry).reduce((t, x) => t + x.value, 0);
+    function analyze(from, to) {
+      const rows = [];
+      for (let i = idx(from); i <= idx(to); i++) {
+        const m = ymOf(i);
+        if (!start || m < start) { rows.push({ m, active: false, real: false }); continue; }
+        const r = month(m);
+        rows.push({ m, active: true, real: r.salaryIn, r, salA: salaryOf(r, 'a'), salB: salaryOf(r, 'b') });
+      }
+      const real = rows.filter((x) => x.real);
+      const sum = (arr, f) => arr.reduce((t, x) => t + f(x), 0);
+      const dist = {
+        fix: sum(real, (x) => x.r.fix + x.r.extraFix),
+        spar: sum(real, (x) => x.r.spar + x.r.extraSpar),
+        hh: sum(real, (x) => x.r.hh),
+        ausl: sum(real, (x) => x.r.auslA + x.r.auslB),
+        tg: sum(real, (x) => x.r.tg * 2),
+        income: sum(real, (x) => x.r.total),
+      };
+      const active = rows.filter((x) => x.active);
+      const catMap = new Map();
+      const itemCost = [];
+      for (const it of by.fix) {
+        const c = sum(active, (x) => fixInfo(it, x.m).rate);
+        if (c <= 0) continue;
+        itemCost.push({ item: it, cost: c });
+        const k = it.cat && cats.some((x) => x.id === it.cat) ? it.cat : '';
+        catMap.set(k, (catMap.get(k) || 0) + c);
+      }
+      const catCost = [...catMap.entries()].map(([id, cost]) => ({ id, name: catName(id), cost }))
+        .sort((a, b) => b.cost - a.cost);
+      itemCost.sort((a, b) => b.cost - a.cost);
+      const ms = new Set(active.map((x) => x.m));
+      const withdrawals = [];
+      for (const pt of [...by.pot, ...by.fix]) {
+        const out = by.book.filter((b) => b.target === pt.id && ms.has(b.month) && C_delta(b) < 0)
+          .reduce((t, b) => t - C_delta(b), 0);
+        if (out > 0) withdrawals.push({ item: pt, out });
+      }
+      withdrawals.sort((a, b) => b.out - a.out);
+      const wealth = active.map((x) => ({ m: x.m, pots: by.pot.reduce((t, p) => t + balance(p, 'pot', x.m), 0), tg: tgBalance(x.m) }));
+      return {
+        rows, real, dist, catCost, itemCost, withdrawals, wealth,
+        salA: sum(real, (x) => x.salA), salB: sum(real, (x) => x.salB),
+        incA: sum(real, (x) => x.r.incA), incB: sum(real, (x) => x.r.incB),
+        tgSum: sum(real, (x) => x.r.tg),
+      };
+    }
+
     return {
+      categories: cats, catName, analyze, salaryOf,
       settings: s, start, persons, incomes, fix: by.fix, pot: by.pot, months: by.month, exp: by.exp, book: by.book,
       balance, month, fixInfo, potRate, tgBalance, tgStart, TG,
       tgMigrated: has(s.tgStart),
