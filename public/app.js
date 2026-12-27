@@ -5,6 +5,15 @@ const C = window.FinCalc;
 // ---------------------------------------------------------------- Was ist neu
 const CHANGELOG = [
   {
+    version: '1.1.0',
+    title: 'Tagesgeld einfacher',
+    items: [
+      ['🏦', 'Töpfe: oben steht jetzt, wie viel insgesamt angespart ist, wie viel davon auf dem Tagesgeld liegt und wie viel auf dem Sparkonto.'],
+      ['↔️', 'Mit „Tagesgeld verschieben“ bucht ihr Geld aufs Tagesgeld oder zurück aufs Sparkonto – nicht mehr Topf für Topf.'],
+      ['⚠️', 'Reicht beim Entnehmen das Geld auf dem Sparkonto nicht, sagt die App, wie viel ihr vom Tagesgeld zurückholen müsst, und trägt es auf Wunsch gleich mit ein.'],
+    ],
+  },
+  {
     version: '1.0.0',
     title: 'Willkommen bei Finanzen',
     items: [
@@ -149,6 +158,7 @@ async function sync() {
     persist();
     rebuild();
     setOnline(true);
+    migrate();
     renderSoft();
   } catch (e) {
     if (e.status === 401) { authed = false; showAuth('login'); return; }
@@ -156,6 +166,12 @@ async function sync() {
   } finally {
     syncing = false;
     if (again) { again = false; setTimeout(sync, 50); }
+  }
+}
+function migrate() {
+  // 1.1: Tagesgeld nicht mehr pro Topf, sondern als ein Betrag
+  if (recs.settings && !model.tgMigrated && model.pot.some((p) => Number(p.tr))) {
+    saveSettings({ tgStart: Math.round(model.tgStart * 100) / 100 });
   }
 }
 let es = null;
@@ -360,16 +376,25 @@ function viewPots() {
   const pots = model.pot;
   const sum = pots.reduce((t, p) => t + model.balance(p, 'pot', m), 0);
   const rl = model.fix.filter((f) => Number(f.interval) !== 1);
+  const tg = model.tgBalance(m);
+  const moves = model.bookingsFor(model.TG).filter((b) => b.month === m);
   return `${header('Töpfe', { month: true })}
   <div class="content">
     <section class="card">
-      <div class="h2row"><h2>Sparkonto</h2><button class="btn small" data-action="pot-new">${ICON.plus}Topf</button></div>
+      <div class="line"><span>Summe aller Töpfe</span><b>${eur(sum)}</b></div>
+      <div class="line"><span>davon auf Tagesgeld</span><span>${eur(tg)}</span></div>
+      <div class="line sum"><span>auf dem Sparkonto</span><b class="${sum - tg < -0.005 ? 'neg' : ''}">${eur(sum - tg)}</b></div>
+      ${moves.map((b) => `<button class="line tap small" data-action="tg-edit" data-id="${esc(b.id)}">
+        <span class="muted">${b.type === 'in' ? 'Aufs Tagesgeld' : 'Zurück aufs Sparkonto'}${b.text ? ` · ${esc(b.text)}` : ''}</span><span>${eur(b.amount)}</span></button>`).join('')}
+      <button class="btn wide" data-action="tg-new">↔ Tagesgeld verschieben</button>
+    </section>
+    <section class="card">
+      <div class="h2row"><h2>Spartöpfe</h2><button class="btn small" data-action="pot-new">${ICON.plus}Topf</button></div>
       ${pots.map((p) => {
         const bal = model.balance(p, 'pot', m);
         const rate = model.potRate(p, m);
-        const tr = Number(p.tr) || 0;
         return `<a class="pot" href="#/topf/${esc(p.id)}">
-          <div><b>${esc(p.name)}</b><small>${rate ? `${eur(rate)} / Monat` : 'keine Rate'}${tr ? ` · ${eur(tr)} auf Tagesgeld` : ''}</small></div>
+          <div><b>${esc(p.name)}</b><small>${rate ? `${eur(rate)} / Monat` : 'keine Rate'}</small></div>
           <b class="${bal < 0 ? 'neg' : ''}">${eur(bal)}</b></a>`;
       }).join('') || '<p class="muted small">Noch keine Töpfe.</p>'}
       <div class="line sum"><span>Summe</span><b>${eur(sum)}</b></div>
@@ -423,7 +448,7 @@ function viewPot(id) {
     hist.push([mm, model.balance(item, kind, mm)]);
   }
   const sub = kind === 'pot'
-    ? `${model.potRate(item, m) ? `${eur(model.potRate(item, m))} / Monat` : 'keine Rate'}${Number(item.tr) ? ` · ${eur(item.tr)} auf Tagesgeld` : ''}`
+    ? `${model.potRate(item, m) ? `${eur(model.potRate(item, m))} / Monat` : 'keine Rate'}`
     : fixSub(item, m);
   return `${header(item.name, { back: true, month: true })}
   <div class="content">
@@ -507,6 +532,8 @@ function viewSettings() {
         <input data-set="pb" value="${esc(model.persons.b)}" autocomplete="off"></label>
       <label class="field"><span>Startmonat (ab hier wird gerechnet)</span>
         <input type="month" data-set="start" value="${esc(s.start || '')}"></label>
+      <label class="field"><span>Auf Tagesgeld zu Beginn (vor dem Startmonat)</span>
+        <input class="money" inputmode="decimal" data-set="tg" value="${esc(plain(model.tgStart))}"></label>
       <label class="field"><span>Haushaltsgeld (Standard)</span>
         <input class="money" inputmode="decimal" data-set="hh" value="${esc(plain(s.hhDefault))}"></label>
     </section>
@@ -600,6 +627,8 @@ document.addEventListener('change', (e) => {
       saveSettings({ persons });
     } else if (d.set === 'start' && C.isYm(t.value)) {
       saveSettings({ start: t.value });
+    } else if (d.set === 'tg') {
+      saveSettings({ tgStart: parseMoney(t.value) || 0 });
     } else if (d.set === 'hh') {
       saveSettings({ hhDefault: parseMoney(t.value) || 0 });
     }
@@ -725,11 +754,16 @@ function bookSheet(targetId, type, bookId) {
     ${field('Monat', `<select name="month">${monthOptions(bk ? bk.month : curMonth())}</select>`)}
     ${field('Notiz', `<input name="text" value="${esc(bk ? bk.text : '')}" placeholder="wofür?" autocomplete="off">`)}
     <div class="preview"></div>
+    <label class="chk tgfix" hidden><input type="checkbox" name="tgfix" checked><span></span></label>
   `, (form) => {
     let amount = need(parseMoney(form.amount.value), 'Bitte einen Betrag eingeben');
     const ty = form.type.value;
     if (ty !== 'adj') amount = Math.abs(amount);
+    const short = f.kind === 'pot' ? sparShortfall(form, bk, f) : 0;
     change('book', bk ? bk.id : uid('b'), { target: tid, type: ty, amount, month: form.month.value, text: form.text.value.trim(), t: bk ? bk.t : Date.now() });
+    if (short > 0 && form.tgfix.checked) {
+      change('book', uid('b'), { target: model.TG, type: 'out', amount: short, month: form.month.value, text: `für ${f.item.name}`, t: Date.now() });
+    }
   }, {
     del: bk ? () => change('book', bk.id, null, true) : null,
     saveLabel: bk ? 'Speichern' : titles[t0],
@@ -743,8 +777,60 @@ function bookSheet(targetId, type, bookId) {
       const oldMonthSame = bk && bk.month === m;
       const now = model.balance(f.item, f.kind, m) - (oldMonthSame ? old : 0);
       const after = now + delta;
-      const hint = ty === 'in' ? `<small>Zählt im Monat als zusätzliche Überweisung aufs ${f.kind === 'pot' ? 'Sparkonto' : 'Haushaltskonto'} und mindert das Taschengeld.</small>` : '';
+      const fixEl = $('.tgfix', form);
+      let warn = '';
+      const short = f.kind === 'pot' ? sparShortfall(form, bk, f) : 0;
+      if (short > 0) {
+        const tgNow = model.tgBalance(m);
+        const take = Math.min(short, Math.max(0, tgNow));
+        warn = `<p class="warnbox">Auf dem Sparkonto ist Ende ${MONTHS[C.calMonth(m) - 1]} nicht genug. Verschiebe mindestens <b>${eur(short)}</b> vom Tagesgeld zurück aufs Sparkonto.${take < short - 0.005 ? ` Auf dem Tagesgeld sind aber nur ${eur(tgNow)}.` : ''}</p>`;
+        fixEl.hidden = false;
+        $('span', fixEl).textContent = `${eur(short)} gleich mit vom Tagesgeld zurückbuchen`;
+      } else if (fixEl) fixEl.hidden = true;
+      const hint = warn + (ty === 'in' ? `<small>Zählt im Monat als zusätzliche Überweisung aufs ${f.kind === 'pot' ? 'Sparkonto' : 'Haushaltskonto'} und mindert das Taschengeld.</small>` : '');
       return `<div class="pv"><span>Stand Ende ${MONTHS[C.calMonth(m) - 1]}</span><span>${eur(now)} → <b class="${after < -0.005 ? 'neg' : ''}">${eur(after)}</b></span></div>${hint}`;
+    },
+  });
+}
+
+// Wie viel fehlt auf dem Sparkonto, wenn diese Buchung gespeichert wird?
+function sparShortfall(form, bk, f) {
+  const m = form.month.value;
+  const ty = form.type.value;
+  let amount = parseMoney(form.amount.value) || 0;
+  if (ty !== 'adj') amount = Math.abs(amount);
+  const delta = ty === 'out' ? -amount : amount;
+  if (delta >= 0) return 0;
+  // Maßgeblich ist der Stand des Sparkontos am Ende des gewählten Monats (inkl. Monatsraten)
+  const old = bk && bk.month === m ? C.bookDelta(bk) : 0;
+  const after = model.month(m).sollS - old + delta;
+  return after < -0.005 ? Math.round(-after * 100) / 100 : 0;
+}
+
+// Tagesgeld verschieben
+function tgSheet(id) {
+  const bk = id ? model.book.find((x) => x.id === id) : null;
+  openSheet('Tagesgeld verschieben', `
+    ${field('Richtung', seg('type', bk ? bk.type : 'in', [['in', 'Aufs Tagesgeld'], ['out', 'Zurück aufs Sparkonto']]))}
+    ${field('Betrag', moneyField('amount', bk ? bk.amount : null, bk ? '' : 'autofocus'))}
+    ${field('Monat', `<select name="month">${monthOptions(bk ? bk.month : curMonth())}</select>`)}
+    ${field('Notiz', `<input name="text" value="${esc(bk ? bk.text : '')}" autocomplete="off">`)}
+    <div class="preview"></div>
+  `, (form) => {
+    const amount = Math.abs(need(parseMoney(form.amount.value), 'Bitte einen Betrag eingeben'));
+    change('book', bk ? bk.id : uid('b'), { target: model.TG, type: form.type.value === 'out' ? 'out' : 'in', amount, month: form.month.value, text: form.text.value.trim(), t: bk ? bk.t : Date.now() });
+  }, {
+    del: bk ? () => change('book', bk.id, null, true) : null,
+    saveLabel: bk ? 'Speichern' : 'Verschieben',
+    preview: (form) => {
+      const m = form.month.value;
+      const amount = Math.abs(parseMoney(form.amount.value) || 0);
+      const d = form.type.value === 'out' ? -amount : amount;
+      const old = bk && bk.month === m ? C.bookDelta(bk) : 0;
+      const tg = model.tgBalance(m) - old;
+      const sp = model.month(m).sollS + old;
+      return `<div class="pv"><span>Tagesgeld</span><span>${eur(tg)} → <b class="${tg + d < -0.005 ? 'neg' : ''}">${eur(tg + d)}</b></span></div>
+        <div class="pv"><span>Sparkonto</span><span>${eur(sp)} → <b class="${sp - d < -0.005 ? 'neg' : ''}">${eur(sp - d)}</b></span></div>`;
     },
   });
 }
@@ -760,7 +846,6 @@ function potSheet(id) {
     ${field('Sparrate pro Monat', moneyField('rate', p ? curRate ?? 0 : 0))}
     ${field('Rate gilt ab', `<select name="from">${monthOptions(curEntry ? curEntry.from : (p ? m : (model.start || m)))}</select>`, 'Für eine neue Rate ab einem späteren Monat diesen Monat wählen – frühere Monate bleiben unverändert.')}
     ${field(`Stand zu Beginn (vor ${monthName(model.start)})`, moneyField('start', p ? p.start : 0))}
-    ${field('Davon auf Tagesgeld (Trade Republic)', moneyField('tr', p ? p.tr : 0))}
     ${field('Notiz', `<input name="note" value="${esc(p ? p.note : '')}" autocomplete="off">`)}
     ${p && (p.rates || []).length > 1 ? `<div class="grp">Raten-Verlauf</div>${histRows(p.rates)}` : ''}
   `, (f) => {
@@ -768,7 +853,7 @@ function potSheet(id) {
     const rate = parseMoney(f.rate.value) || 0;
     const rates = upsertFrom(p ? p.rates : [], f.from.value, rate);
     change('pot', p ? p.id : uid('p'), {
-      ...(p || {}), id: undefined, name, rates, start: parseMoney(f.start.value) || 0, tr: parseMoney(f.tr.value) || 0,
+      ...(p || {}), id: undefined, name, rates, start: parseMoney(f.start.value) || 0,
       note: f.note.value.trim(), order: p ? p.order : nextOrder(model.pot),
     });
   }, p ? { del: () => { change('pot', p.id, null, true); location.hash = '#/toepfe'; }, delAsk: `Topf „${p.name}“ löschen?` } : {});
@@ -882,6 +967,8 @@ document.addEventListener('click', (e) => {
     case 'exp-edit': expSheet(el.dataset.id); break;
     case 'book-new': bookSheet(el.dataset.id, el.dataset.type); break;
     case 'book-edit': bookSheet(null, null, el.dataset.id); break;
+    case 'tg-new': tgSheet(null); break;
+    case 'tg-edit': tgSheet(el.dataset.id); break;
     case 'pot-new': potSheet(null); break;
     case 'pot-edit': potSheet(el.dataset.id); break;
     case 'fix-new': fixSheet(null); break;

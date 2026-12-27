@@ -93,6 +93,16 @@
       return ser.vals[idx(s2) - idx(start)];
     }
 
+    // Tagesgeld: Startbetrag + Verschiebungen (Buchungen mit Ziel „tagesgeld“)
+    const TG = 'tagesgeld';
+    const tgStart = has(s.tgStart) ? num(s.tgStart) : by.pot.reduce((t, p) => t + num(p.tr), 0);
+    function tgBalance(s2) {
+      if (!start || s2 < start) return tgStart;
+      let bal = tgStart;
+      for (let i = idx(start); i <= idx(s2); i++) bal += booked(TG, ymOf(i));
+      return bal;
+    }
+
     // Einnahmen: eigener Wert, sonst (bei „läuft weiter“) Wert vom Vormonat
     function incomeOwn(line, m) {
       const rec = by.month[m];
@@ -149,7 +159,7 @@
       const ausgleich = incB - auslB - tg; // positiv: B überweist an A
       const sollH = by.fix.reduce((t, it) => t + balance(it, 'fix', m), 0);
       const potsBal = by.pot.reduce((t, p) => t + balance(p, 'pot', m), 0);
-      const tagesgeld = by.pot.reduce((t, p) => t + num(p.tr), 0);
+      const tagesgeld = tgBalance(m);
       const rec = by.month[m] || {};
       return {
         m, inc, incA, incB, total, salaryIn,
@@ -165,7 +175,8 @@
 
     return {
       settings: s, start, persons, incomes, fix: by.fix, pot: by.pot, months: by.month, exp: by.exp, book: by.book,
-      balance, month, fixInfo, potRate,
+      balance, month, fixInfo, potRate, tgBalance, tgStart, TG,
+      tgMigrated: has(s.tgStart),
       bookingsFor: (id) => by.book.filter((b) => b.target === id),
     };
   }
