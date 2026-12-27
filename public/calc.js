@@ -46,8 +46,71 @@
   }
 
   const C_delta = (b) => bookDelta(b);
+
+  // ---------------- Kredite: Tilgungsplan ab dem bekannten Stand
+  // loan: { rest, restDate, zins, rate, zbEnd, tilgFrei, anschlussZins, anschlussRate, plan: { yearly, once, onceMonth } }
+  function loanSchedule(loan, withPlan) {
+    const rows = [];
+    let bal = num(loan.rest);
+    const startM = isYm(loan.restDate) ? loan.restDate : null;
+    const res = { rows, endMonth: null, totalInterest: 0, totalSonder: 0, restAtZb: null, neverEnds: false, yearly: [] };
+    if (!startM || bal <= 0) { res.endMonth = startM; return res; }
+    const zb = isYm(loan.zbEnd) ? loan.zbEnd : null;
+    const tf = isYm(loan.tilgFrei) ? loan.tilgFrei : null;
+    const z1 = num(loan.zins) / 100 / 12;
+    const z2 = (has(loan.anschlussZins) ? num(loan.anschlussZins) : num(loan.zins)) / 100 / 12;
+    const plan = (withPlan && loan.plan) || {};
+    const yearly = num(plan.yearly);
+    const once = num(plan.once);
+    const onceM = isYm(plan.onceMonth) ? plan.onceMonth : null;
+    if (zb && zb <= startM) res.restAtZb = bal;
+    let i = idx(startM);
+    const limit = i + 12 * 60;
+    while (bal > 0.005 && i < limit) {
+      i += 1;
+      const m = ymOf(i);
+      const after = zb && m > zb;
+      const r = after ? z2 : z1;
+      const interest = Math.round(bal * r * 100) / 100;
+      let pay;
+      if (tf && m <= tf) pay = interest;
+      else if (after && has(loan.anschlussRate) && num(loan.anschlussRate) > 0) pay = num(loan.anschlussRate);
+      else pay = num(loan.rate);
+      let tilg = Math.min(Math.max(pay - interest, 0), bal);
+      bal = Math.round((bal - tilg) * 100) / 100;
+      let sonder = 0;
+      if (yearly > 0 && calMonth(m) === 12) sonder += yearly;
+      if (once > 0 && onceM === m) sonder += once;
+      sonder = Math.min(sonder, bal);
+      bal = Math.round((bal - sonder) * 100) / 100;
+      rows.push({ m, interest, tilg, sonder, pay: interest + tilg, bal });
+      res.totalInterest += interest;
+      res.totalSonder += sonder;
+      if (zb && m === zb) res.restAtZb = bal;
+      if (!(tf && m <= tf) && pay <= interest && bal > 0) { res.neverEnds = true; break; }
+    }
+    if (bal > 0.005) res.neverEnds = true;
+    res.endMonth = res.neverEnds ? null : (rows.length ? rows[rows.length - 1].m : startM);
+    const by = new Map();
+    for (const row of rows) {
+      const y = row.m.slice(0, 4);
+      const e = by.get(y) || { y, interest: 0, tilg: 0, sonder: 0, rest: 0 };
+      e.interest += row.interest; e.tilg += row.tilg; e.sonder += row.sonder; e.rest = row.bal;
+      by.set(y, e);
+    }
+    res.yearly = [...by.values()];
+    return res;
+  }
+  // Restschuld in einem Monat laut Plan
+  function loanBalanceAt(loan, sched, m) {
+    if (!isYm(loan.restDate) || m <= loan.restDate) return num(loan.rest);
+    let bal = num(loan.rest);
+    for (const r of sched.rows) { if (r.m > m) break; bal = r.bal; }
+    if (sched.endMonth && m > sched.endMonth) return 0;
+    return bal;
+  }
   function createModel(records) {
-    const by = { fix: [], pot: [], month: {}, exp: [], book: [] };
+    const by = { fix: [], pot: [], month: {}, exp: [], book: [], loan: [] };
     let settings = null;
     for (const r of records) {
       if (!r || !r.data) continue;
@@ -226,7 +289,9 @@
       };
     }
 
+    const loans = by.loan.slice().sort((a, b2) => (num(a.order) - num(b2.order)) || String(a.name || '').localeCompare(String(b2.name || ''), 'de'));
     return {
+      loans,
       categories: cats, catName, analyze, salaryOf,
       settings: s, start, persons, incomes, fix: by.fix, pot: by.pot, months: by.month, exp: by.exp, book: by.book,
       balance, month, fixInfo, potRate, tgBalance, tgStart, TG,
@@ -235,7 +300,7 @@
     };
   }
 
-  const api = { idx, ymOf, addMonths, calMonth, isYm, valueAt, fixInfo, potRate, bookDelta, createModel };
+  const api = { idx, ymOf, addMonths, calMonth, isYm, valueAt, fixInfo, potRate, bookDelta, createModel, loanSchedule, loanBalanceAt };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FinCalc = api;
 }(typeof self !== 'undefined' ? self : this));

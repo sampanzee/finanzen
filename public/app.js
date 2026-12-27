@@ -5,6 +5,15 @@ const C = window.FinCalc;
 // ---------------------------------------------------------------- Was ist neu
 const CHANGELOG = [
   {
+    version: '1.3.0',
+    title: 'Kredite',
+    items: [
+      ['🏠', 'Neuer Bereich „Kredite“ (über die Fixkosten erreichbar): Restschuld, Zins- und Tilgungsanteil, Zinsbindung und Laufzeitende aller Kredite auf einen Blick.'],
+      ['📉', 'Zeitleiste und Restschuld-Verlauf über die Jahre, pro Kredit ein Tilgungsplan nach Jahren.'],
+      ['🧮', 'Was-wäre-wenn: Zins nach der Zinsbindung einstellen und Sondertilgungen ausprobieren – die App zeigt, wie viel früher ihr fertig seid und wie viel Zinsen ihr spart.'],
+    ],
+  },
+  {
     version: '1.2.0',
     title: 'Auswertung & Kategorien',
     items: [
@@ -279,11 +288,13 @@ function render() {
       case 'auslagen': html = viewExpenses(); break;
       case 'fixkosten': html = viewFix(); break;
       case 'auswertung': html = viewStats(); break;
+      case 'kredite': html = viewLoans(); break;
+      case 'kredit': html = viewLoan(r.arg); break;
       case 'einstellungen': html = viewSettings(); break;
       default: html = viewMonth();
     }
   }
-  const tab = { topf: 'toepfe', einstellungen: '' }[r.page] ?? r.page;
+  const tab = { topf: 'toepfe', einstellungen: '', kredite: 'fixkosten', kredit: 'fixkosten' }[r.page] ?? r.page;
   main.innerHTML = html + nav(tab);
   main.dataset.page = `${r.page}/${r.arg}`;
   if (samePage) main.scrollTop = scroll;
@@ -553,6 +564,7 @@ function viewFix() {
       <div class="hero-value">${eur(r.fix)}</div>
       <div class="hero-sub">Soll-Kontostand Ende ${MONTHS[C.calMonth(m) - 1]}: ${eur(r.sollH)}</div>
     </section>
+    ${loanTeaser()}
     <section class="card">
       <div class="h2row"><h2>Posten</h2><button class="btn small" data-action="fix-new">${ICON.plus}Posten</button></div>
       ${fixGroups().map((g) => {
@@ -576,6 +588,227 @@ function fixGroups() {
     g.items.push(f);
   }
   return [...groups, none].filter((g) => g.items.length);
+}
+
+// ---------------------------------------------------------------- Ansicht: Kredite
+const LOAN_CLS = ['k1', 'k3', 'k5', 'k2', 'k4'];
+function restzeit(fromYm, toYm) {
+  const d = C.idx(toYm) - C.idx(fromYm);
+  if (d <= 0) return 'abgelaufen';
+  const y = Math.floor(d / 12);
+  const mo = d % 12;
+  return `noch ${y ? `${y} ${y === 1 ? 'Jahr' : 'Jahre'}` : ''}${y && mo ? ' ' : ''}${mo ? `${mo} ${mo === 1 ? 'Monat' : 'Monate'}` : ''}`;
+}
+function loanCalc(l) {
+  const base = C.loanSchedule(l, false);
+  const hasPlan = !!(l.plan && (Number(l.plan.yearly) > 0 || Number(l.plan.once) > 0));
+  const plan = hasPlan ? C.loanSchedule(l, true) : base;
+  const now = todayYm();
+  const restNow = C.loanBalanceAt(l, plan, now);
+  // aktuelle Rate aufteilen (nächster Monat im Plan ab heute)
+  const next = plan.rows.find((r) => r.m >= now) || plan.rows[0];
+  return { base, plan, hasPlan, restNow, next };
+}
+function loanTeaserInner() {
+  const now = todayYm();
+  const ls = model.loans.map((l) => ({ l, c: loanCalc(l) }));
+  const total = ls.reduce((t, x) => t + x.c.restNow, 0);
+  const ends = ls.map((x) => x.c.plan.endMonth);
+  const last = ends.includes(null) ? null : ends.sort().slice(-1)[0];
+  const nextZb = ls.map((x) => x.l.zbEnd).filter((z) => C.isYm(z) && z >= now).sort()[0];
+  return `<a class="line tap" href="#/kredite"><span>Restschuld gesamt</span><b>${eur(total)}</b></a>
+    ${nextZb ? `<div class="line small"><span>Nächstes Zinsbindungsende</span><span>${monthName(nextZb)}</span></div>` : ''}
+    <div class="line small"><span>Alles abbezahlt</span><span>${last ? monthName(last) : '–'}</span></div>
+    <a class="btn wide" href="#/kredite">Zu den Krediten</a>`;
+}
+function loanTeaser() {
+  if (!model.loans.length) return `<section class="card"><div class="h2row"><h2>Kredite</h2><a class="btn small" href="#/kredite">Öffnen</a></div><p class="muted small">Noch keine Kredite eingetragen.</p></section>`;
+  return `<section class="card"><h2>Kredite</h2>${loanTeaserInner()}</section>`;
+}
+function viewLoans() {
+  const now = todayYm();
+  const ls = model.loans.map((l, i) => ({ l, c: loanCalc(l), cls: LOAN_CLS[i % LOAN_CLS.length] }));
+  const total = ls.reduce((t, x) => t + x.c.restNow, 0);
+  const rateSum = ls.reduce((t, x) => t + (x.c.next ? x.c.next.pay : 0), 0);
+  const intSum = ls.reduce((t, x) => t + (x.c.next ? x.c.next.interest : 0), 0);
+  const futureInt = ls.reduce((t, x) => t + x.c.plan.rows.filter((r) => r.m >= now).reduce((a, r) => a + r.interest, 0), 0);
+  const anyPlan = ls.some((x) => x.c.hasPlan);
+  const ends = ls.map((x) => x.c.plan.endMonth);
+  const lastEnd = ends.includes(null) ? null : ends.slice().sort().slice(-1)[0];
+  // Zeitleiste
+  let body = '';
+  if (ls.length) {
+    const starts = ls.map((x) => (C.isYm(x.l.start) ? x.l.start : x.l.restDate)).filter(C.isYm);
+    const lo = Math.min(C.idx(now), ...starts.map(C.idx));
+    const hiEnd = ls.map((x) => x.c.plan.endMonth || C.addMonths(now, 12 * 40));
+    const hi = Math.max(C.idx(now) + 12, ...hiEnd.map(C.idx));
+    const pos = (ym) => ((C.idx(ym) - lo) / (hi - lo)) * 100;
+    const y0 = Math.ceil(lo / 12);
+    const y1 = Math.floor(hi / 12);
+    const step = (y1 - y0) > 24 ? 10 : 5;
+    const ticks = [];
+    for (let y = Math.ceil(y0 / step) * step; y <= y1; y += step) ticks.push(y);
+    const tl = `<div class="tl">
+      ${ls.map((x) => {
+        const st = C.isYm(x.l.start) ? x.l.start : x.l.restDate;
+        const en = x.c.plan.endMonth || ymOfIdx(hi);
+        const zb = C.isYm(x.l.zbEnd) ? x.l.zbEnd : null;
+        return `<div class="tl-row"><span class="tl-name">${esc(x.l.name)}</span><div class="tl-track">
+          <i class="tl-all ${x.cls}" style="left:${pos(st)}%;width:${Math.max(1, pos(en) - pos(st))}%"></i>
+          ${zb ? `<i class="tl-zb ${x.cls}" style="left:${pos(st)}%;width:${Math.max(1, Math.min(pos(zb), pos(en)) - pos(st))}%"></i>` : ''}
+        </div></div>`;
+      }).join('')}
+      <div class="tl-axis">${ticks.map((y) => `<span style="left:${pos(`${y}-01`)}%">${y}</span>`).join('')}<i class="tl-now" style="left:${pos(now)}%"></i></div>
+    </div>
+    <div class="legend"><span><i class="tlz"></i>Zinsbindung</span><span><i class="tla"></i>Restlaufzeit danach</span><span><i class="tln"></i>heute</span></div>`;
+    // Restschuld-Verlauf (Jahresende)
+    const years = [];
+    for (let y = Number(now.slice(0, 4)); y <= Math.min(y1, Number(now.slice(0, 4)) + 45); y++) years.push(y);
+    const colsData = years.map((y) => ({
+      label: y % 5 === 0 ? String(y).slice(2) : '', title: String(y),
+      parts: ls.map((x) => ({ v: C.loanBalanceAt(x.l, x.c.plan, `${y}-12`), cls: x.cls })),
+    })).filter((c, i, arr) => i === 0 || arr[i - 1].parts.some((p) => p.v > 0));
+    body = `<section class="card"><h2>Zeitleiste</h2>${tl}</section>
+      <section class="card"><h2>Restschuld je Jahresende</h2>
+        ${columns(colsData)}
+        <div class="legend">${ls.map((x) => `<span><i class="${x.cls}"></i>${esc(x.l.name)}</span>`).join('')}</div>
+        ${anyPlan ? '<p class="muted small">Inklusive der geplanten Sondertilgungen.</p>' : ''}
+      </section>`;
+  }
+  return `${header('Kredite', { back: true })}
+  <div class="content">
+    <section class="card hero">
+      <div class="hero-label">Restschuld heute</div>
+      <div class="hero-value">${eur(total)}</div>
+      ${ls.length ? `<div class="hero-sub">Raten ${eur(rateSum)} / Monat · davon Zinsen ${eur(intSum)}, Tilgung ${eur(rateSum - intSum)}</div>` : ''}
+    </section>
+    ${ls.length ? `<section class="card">
+      <div class="line"><span>Alles abbezahlt</span><b>${lastEnd ? monthName(lastEnd) : 'nie (Rate zu klein)'}</b></div>
+      <div class="line"><span>Zinsen noch zu zahlen</span><b>${eur(futureInt)}</b></div>
+    </section>` : ''}
+    <section class="card">
+      <div class="h2row"><h2>Kredite</h2><button class="btn small" data-action="loan-new">${ICON.plus}Kredit</button></div>
+      ${ls.map((x) => `<a class="pot" href="#/kredit/${esc(x.l.id)}">
+        <div><b><i class="sw ${x.cls}"></i>${esc(x.l.name)}</b><small>${plain(x.l.zins)} % · ${C.isYm(x.l.zbEnd) ? `Zinsbindung bis ${monthShort(x.l.zbEnd)}` : 'Zins fest bis Ende'} · ${x.c.plan.endMonth ? `fertig ${monthShort(x.c.plan.endMonth)}` : 'endet nie'}</small></div>
+        <b>${eur(x.c.restNow)}</b></a>`).join('') || '<p class="muted small">Noch keine Kredite. Mit „+ Kredit“ anlegen – die Werte stehen im Jahreskontoauszug.</p>'}
+    </section>
+    ${body}
+  </div>`;
+}
+const ymOfIdx = (i) => C.ymOf(i);
+function diffMonths(a, b) {
+  if (!a || !b) return '';
+  const d = C.idx(a) - C.idx(b);
+  if (!d) return 'gleich';
+  const y = Math.floor(Math.abs(d) / 12);
+  const mo = Math.abs(d) % 12;
+  return `${d < 0 ? '−' : '+'}${y ? `${y} J` : ''}${y && mo ? ' ' : ''}${mo ? `${mo} M` : ''}`;
+}
+function viewLoan(id) {
+  const l = model.loans.find((x) => x.id === id);
+  if (!l) return `${header('Kredit', { back: true })}<div class="content"><p class="muted">Nicht gefunden.</p></div>`;
+  const now = todayYm();
+  const c = loanCalc(l);
+  const base = c.base;
+  const plan = c.plan;
+  const zb = C.isYm(l.zbEnd) ? l.zbEnd : null;
+  const futureInt = (s) => s.rows.filter((r) => r.m >= now).reduce((a, r) => a + r.interest, 0);
+  const orig = Number(l.original) || 0;
+  const paid = orig ? Math.max(0, orig - c.restNow) : 0;
+  const p = l.plan || {};
+  const over = Number(l.sonderMax) > 0 && (Number(p.yearly) || 0) > Number(l.sonderMax);
+  return `${header(l.name, { back: true })}
+  <div class="content">
+    <section class="card hero">
+      <div class="hero-label">Restschuld heute</div>
+      <div class="hero-value">${eur(c.restNow)}</div>
+      <div class="hero-sub">${plain(l.zins)} % Sollzins · Rate ${eur(l.rate)}</div>
+      ${c.next ? `<div class="hero-sub">davon Zinsen ${eur(c.next.interest)}, Tilgung ${eur(c.next.tilg)}</div>` : ''}
+    </section>
+    ${orig ? `<section class="card"><div class="line"><span>Abbezahlt</span><b>${eur(paid)} von ${eur(orig)}</b></div>
+      <div class="hbar-track big"><i class="k2" style="width:${Math.min(100, (paid / orig) * 100)}%"></i></div>
+      <p class="muted small">${Math.round((paid / orig) * 100)} % getilgt${C.isYm(l.start) ? ` seit ${monthName(l.start)}` : ''}</p></section>` : ''}
+    <section class="card">
+      <div class="line"><span>Zinsbindung bis</span><b>${zb ? monthName(zb) : 'bis zum Ende fest'}</b></div>
+      ${zb ? `<div class="line small"><span></span><span class="muted">${restzeit(now, zb)}</span></div>
+        <div class="line"><span>Restschuld am Ende der Zinsbindung</span><b>${base.restAtZb !== null ? eur(base.restAtZb) : '–'}</b></div>` : ''}
+      ${C.isYm(l.tilgFrei) && l.tilgFrei >= now ? `<div class="line"><span>Tilgungsfrei bis</span><b>${monthName(l.tilgFrei)}</b></div>` : ''}
+      <div class="line"><span>Abbezahlt (ohne Sondertilgung)</span><b>${base.endMonth ? monthName(base.endMonth) : 'nie – Rate zu klein'}</b></div>
+      ${base.endMonth ? `<div class="line small"><span></span><span class="muted">${restzeit(now, base.endMonth)}</span></div>` : ''}
+      <div class="line"><span>Zinsen noch zu zahlen</span><b>${eur(futureInt(base))}</b></div>
+      ${zb ? `<p class="muted small">Nach der Zinsbindung gerechnet mit ${plain(l.anschlussZins ?? l.zins)} %${Number(l.anschlussRate) > 0 ? ` und ${eur(l.anschlussRate)} Rate` : ' und gleicher Rate'}.</p>` : ''}
+      ${l.restDate ? `<p class="muted small">Stand laut Bank: ${eur(l.rest)} Ende ${monthName(l.restDate)}.</p>` : ''}
+    </section>
+
+    <section class="card whatif">
+      <h2>Was wäre, wenn …</h2>
+      ${zb ? `<label class="row"><span>Zins nach Zinsbindung (%)</span><input class="money" inputmode="decimal" data-loan="${esc(l.id)}" data-lf="anschlussZins" value="${esc(plain(l.anschlussZins ?? l.zins))}"></label>
+      <label class="row"><span>Rate nach Zinsbindung<small>leer = gleiche Rate</small></span><input class="money" inputmode="decimal" data-loan="${esc(l.id)}" data-lf="anschlussRate" value="${esc(plain(l.anschlussRate))}" placeholder="${esc(plain(l.rate))}"></label>` : ''}
+      <label class="row"><span>Sondertilgung jedes Jahresende</span><input class="money" inputmode="decimal" data-loan="${esc(l.id)}" data-lp="yearly" value="${esc(plain(p.yearly))}" placeholder="0,00"></label>
+      <label class="row"><span>Einmalige Sondertilgung</span><input class="money" inputmode="decimal" data-loan="${esc(l.id)}" data-lp="once" value="${esc(plain(p.once))}" placeholder="0,00"></label>
+      <label class="row"><span>… im Monat</span><input type="month" class="monthin" data-loan="${esc(l.id)}" data-lp="onceMonth" value="${esc(p.onceMonth || '')}"></label>
+      ${over ? `<p class="warnbox">Mehr als das vereinbarte Sondertilgungsrecht (${eur(l.sonderMax)} pro Jahr).</p>` : ''}
+      ${c.hasPlan ? `<div class="cmp">
+        <div class="cmp-h"><span></span><span>ohne</span><span>mit</span></div>
+        <div><span>Abbezahlt</span><span>${base.endMonth ? monthShort(base.endMonth) : 'nie'}</span><b>${plan.endMonth ? monthShort(plan.endMonth) : 'nie'}</b></div>
+        ${base.endMonth && plan.endMonth ? `<div><span></span><span></span><b class="pos">${diffMonths(plan.endMonth, base.endMonth)}</b></div>` : ''}
+        <div><span>Zinsen noch</span><span>${eur(futureInt(base))}</span><b>${eur(futureInt(plan))}</b></div>
+        <div><span>Ersparnis</span><span></span><b class="pos">${eur(futureInt(base) - futureInt(plan))}</b></div>
+        ${zb ? `<div><span>Rest Ende Zinsbindung</span><span>${base.restAtZb !== null ? eur(base.restAtZb) : '–'}</span><b>${plan.restAtZb !== null ? eur(plan.restAtZb) : '–'}</b></div>` : ''}
+        <div><span>Sondertilgungen gesamt</span><span></span><b>${eur(plan.totalSonder)}</b></div>
+      </div>` : '<p class="muted small">Trag eine Sondertilgung ein, dann siehst du hier den Vergleich.</p>'}
+    </section>
+
+    <section class="card">
+      <h2>Restschuld je Jahresende${c.hasPlan ? ' (mit Sondertilgung)' : ''}</h2>
+      ${columns(plan.yearly.map((y) => ({ label: Number(y.y) % 5 === 0 ? y.y.slice(2) : '', title: y.y, parts: [{ v: y.rest, cls: 'k1' }] })))}
+    </section>
+
+    <section class="card">
+      <h2>Tilgungsplan nach Jahren</h2>
+      <div class="plan"><div class="plan-h"><span>Jahr</span><span>Zinsen</span><span>Tilgung</span><span>Rest</span></div>
+      ${plan.yearly.map((y) => `<div class="${zb && y.y === zb.slice(0, 4) ? 'zbrow' : ''}"><span>${y.y}</span><span>${eur(y.interest)}</span><span>${eur(y.tilg + y.sonder)}</span><span>${eur(y.rest)}</span></div>`).join('')}
+      </div>
+      ${zb ? `<p class="muted small">Markiert: Jahr, in dem die Zinsbindung endet.</p>` : ''}
+    </section>
+    <button class="btn wide" data-action="loan-edit" data-id="${esc(l.id)}">Kredit bearbeiten</button>
+  </div>`;
+}
+function loanSheet(id) {
+  const l = id ? model.loans.find((x) => x.id === id) : null;
+  const mi = (name, v) => `<input type="month" name="${name}" value="${esc(v || '')}">`;
+  openSheet(l ? 'Kredit bearbeiten' : 'Neuer Kredit', `
+    ${field('Name', `<input name="name" value="${esc(l ? l.name : '')}" ${l ? '' : 'autofocus'} autocomplete="off">`)}
+    <div class="grp">Aktueller Stand (aus dem Kontoauszug)</div>
+    ${field('Restschuld', moneyField('rest', l ? l.rest : null))}
+    ${field('Stand Ende Monat', mi('restDate', l ? l.restDate : C.addMonths(todayYm(), -1)), 'z. B. Dezember 2026 beim Jahreskontoauszug zum 31.12.')}
+    ${field('Sollzins (%)', moneyField('zins', l ? l.zins : null))}
+    ${field('Monatliche Rate', moneyField('rate', l ? l.rate : null))}
+    ${field('Zinsbindung bis', mi('zbEnd', l ? l.zbEnd : ''), 'Leer lassen, wenn der Zins bis zum Ende fest ist (z. B. Bauspardarlehen)')}
+    ${field('Zins nach Zinsbindung (%)', moneyField('anschlussZins', l ? (l.anschlussZins ?? 4) : 4), 'Annahme für die Anschlussfinanzierung')}
+    <div class="grp">Optional</div>
+    ${field('Ursprünglicher Betrag', moneyField('original', l ? l.original : null))}
+    ${field('Beginn', mi('start', l ? l.start : ''))}
+    ${field('Tilgungsfrei bis', mi('tilgFrei', l ? l.tilgFrei : ''), 'z. B. tilgungsfreie Anlaufjahre bei der KfW')}
+    ${field('Sondertilgungsrecht pro Jahr', moneyField('sonderMax', l ? l.sonderMax : null))}
+    ${field('Notiz', `<input name="note" value="${esc(l ? l.note : '')}" autocomplete="off">`)}
+  `, (f) => {
+    const name = need(f.name.value.trim(), 'Bitte einen Namen eingeben');
+    const rest = need(parseMoney(f.rest.value), 'Bitte die Restschuld eingeben');
+    const restDate = need(C.isYm(f.restDate.value) ? f.restDate.value : '', 'Bitte den Monat des Stands angeben');
+    const zins = need(parseMoney(f.zins.value), 'Bitte den Sollzins eingeben');
+    const rate = need(parseMoney(f.rate.value), 'Bitte die monatliche Rate eingeben');
+    const ym = (v) => (C.isYm(v) ? v : null);
+    const nid = l ? l.id : uid('l');
+    change('loan', nid, {
+      ...(l || {}), id: undefined, name, rest, restDate, zins, rate,
+      zbEnd: ym(f.zbEnd.value), anschlussZins: parseMoney(f.anschlussZins.value),
+      original: parseMoney(f.original.value), start: ym(f.start.value), tilgFrei: ym(f.tilgFrei.value),
+      sonderMax: parseMoney(f.sonderMax.value), note: f.note.value.trim(),
+      order: l ? l.order : nextOrder(model.loans),
+    });
+    if (!l) location.hash = `#/kredit/${nid}`;
+  }, l ? { del: () => { change('loan', l.id, null, true); location.hash = '#/kredite'; }, delAsk: `Kredit „${l.name}“ löschen?` } : {});
 }
 
 // ---------------------------------------------------------------- Ansicht: Auswertung
@@ -699,6 +932,7 @@ function viewStats() {
         : '<p class="muted small">Keine Daten in diesem Zeitraum.</p>'}
     </section>
 
+    ${model.loans.length ? `<section class="card"><h2>Kredite</h2>${loanTeaserInner()}</section>` : ''}
     <section class="card">
       <h2>Taschengeld je Person</h2>
       ${n ? `<div class="kpis one"><div><small>Ø pro Monat</small><b>${eur(A.tgSum / n)}</b></div></div>
@@ -851,6 +1085,14 @@ document.addEventListener('change', (e) => {
       saveSettings({ hhDefault: parseMoney(t.value) || 0 });
     }
     void s;
+  } else if (d.loan) {
+    const l = recs[d.loan];
+    if (!l) return;
+    const data = { ...l.data, plan: { ...(l.data.plan || {}) } };
+    if (d.lf) data[d.lf] = parseMoney(t.value);
+    if (d.lp === 'onceMonth') data.plan.onceMonth = C.isYm(t.value) ? t.value : null;
+    else if (d.lp) data.plan[d.lp] = parseMoney(t.value);
+    change('loan', d.loan, data);
   } else if (d.catName !== undefined) {
     setCats((l) => { l[d.catName].name = t.value.trim() || 'Kategorie'; });
   } else if (d.incLabel !== undefined) {
@@ -1198,6 +1440,8 @@ document.addEventListener('click', (e) => {
     case 'book-new': bookSheet(el.dataset.id, el.dataset.type); break;
     case 'book-edit': bookSheet(null, null, el.dataset.id); break;
     case 'tg-new': tgSheet(null); break;
+    case 'loan-new': loanSheet(null); break;
+    case 'loan-edit': loanSheet(el.dataset.id); break;
     case 'stat-range': prefs.statRange = el.dataset.v; savePrefs(); render(); break;
     case 'cat-add': setCats((l) => l.push({ id: uid('c'), name: 'Neue Kategorie' })); break;
     case 'cat-up': setCats((l) => { const i = Number(el.dataset.i); if (i > 0) [l[i - 1], l[i]] = [l[i], l[i - 1]]; }); break;

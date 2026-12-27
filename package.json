@@ -1,6 +1,6 @@
 {
   "name": "finanzen",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Haushaltsplanung für die Familie – Fixkosten, Spartöpfe, Taschengeld. Selbst gehostet, offlinefähig.",
   "private": true,
   "main": "server.js",

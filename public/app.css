@@ -252,3 +252,27 @@ small.inl { display: inline; }
 .catline:last-child { border-bottom: 0; }
 .catline input { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); min-width: 0; }
 .catline .iconbtn[disabled] { opacity: .3; }
+
+/* Kredite */
+.tl { position: relative; padding-bottom: 22px; margin-top: 4px; }
+.tl-row { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 8px; margin: 8px 0; }
+.tl-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-track { position: relative; height: 16px; background: var(--surface-2); border-radius: 8px; }
+.tl-track i { position: absolute; top: 0; bottom: 0; border-radius: 8px; }
+.tl-all { opacity: .35; }
+.tl-axis { position: absolute; left: 100px; right: 0; bottom: 0; height: 100%; pointer-events: none; }
+.tl-axis span { position: absolute; bottom: 0; transform: translateX(-50%); font-size: 11px; color: var(--muted); }
+.tl-now { position: absolute; top: 0; bottom: 16px; width: 2px; background: var(--neg); }
+.legend .tlz { background: var(--k1); } .legend .tla { background: var(--k1); opacity: .35; } .legend .tln { background: var(--neg); width: 3px; }
+.hbar-track.big { height: 12px; border-radius: 6px; margin: 6px 0; }
+.whatif .row > span small { display: block; }
+.monthin { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); font-size: 15px; }
+.cmp { margin-top: 12px; background: var(--c-soft); border-radius: 12px; padding: 8px 12px; font-variant-numeric: tabular-nums; }
+.cmp > div { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 6px; padding: 4px 0; font-size: 14px; }
+.cmp > div > :not(:first-child) { text-align: right; }
+.cmp-h { font-size: 12px !important; color: var(--muted); font-weight: 700; }
+.plan { font-variant-numeric: tabular-nums; font-size: 13.5px; }
+.plan > div { display: grid; grid-template-columns: .7fr 1fr 1fr 1.2fr; gap: 4px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.plan > div > :not(:first-child) { text-align: right; }
+.plan-h { font-weight: 700; color: var(--muted); font-size: 12px; }
+.plan .zbrow { background: var(--c-soft); border-radius: 6px; }
