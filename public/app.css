@@ -279,3 +279,15 @@ small.inl { display: inline; }
 
 .linkcard { display: flex; align-items: center; justify-content: space-between; font-weight: 600; padding: 12px 16px; }
 .linkcard svg { width: 18px; height: 18px; }
+
+/* Sortieren */
+.btns { display: flex; gap: 6px; }
+.sortsel { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--muted); margin: 2px 0 6px; }
+.sortsel select { flex: 1; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); font-size: 14.5px; }
+.sortrow { gap: 6px; background: var(--surface); }
+.sortrow .grow { flex: 1; min-width: 0; }
+.sortrow .handle { font-size: 24px; line-height: 1; color: var(--muted); padding: 4px 10px 4px 2px; cursor: grab; touch-action: none; user-select: none; }
+.sortrow.dragging { opacity: .85; box-shadow: var(--shadow); border-radius: 10px; }
+.sortrow .iconbtn[disabled] { opacity: .25; }
+.iconbtn.down svg { transform: rotate(180deg); }
+.field small.above { margin: -2px 0 6px; }

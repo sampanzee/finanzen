@@ -29,7 +29,7 @@ const BUILD = (() => {
   try { walk(PUBLIC_DIR); } catch { /* egal */ }
   return h.digest('hex').slice(0, 10);
 })();
-const KINDS = ['settings', 'fix', 'pot', 'month', 'exp', 'book', 'loan'];
+const KINDS = ['settings', 'fix', 'pot', 'month', 'exp', 'book', 'loan', 'upref'];
 
 // ---------------------------------------------------------------- Datenbank
 fs.mkdirSync(DATA_DIR, { recursive: true });

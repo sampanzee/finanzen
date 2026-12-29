@@ -5,6 +5,15 @@ const C = window.FinCalc;
 // ---------------------------------------------------------------- Was ist neu
 const CHANGELOG = [
   {
+    version: '1.4.0',
+    title: 'Sortieren',
+    items: [
+      ['↕️', 'Töpfe: Mit „Sortieren“ bringt ihr die Spartöpfe in eure eigene Reihenfolge – jeder für sich.'],
+      ['🗂️', 'Fixkosten und Rücklagen lassen sich sortieren: nach Kategorie, Intervall, Jahres- oder Monatsbetrag, nächster Abbuchung, Name oder Stand.'],
+      ['🤝', 'Neutralere Bezeichnungen in den Einstellungen: zahlende und ausgleichende Person.'],
+    ],
+  },
+  {
     version: '1.3.1',
     title: 'Fixkosten ruhiger',
     items: [
@@ -395,7 +404,7 @@ function viewMonth() {
           <div class="sum"><span>÷ 2 = Taschengeld je Person</span><span>${eur(r.tg)}</span></div>
           <div class="gap"></div>
           <div><span>Einnahmen ${b}</span><span>${eur(r.incB)}</span></div>
-          <div><span>− Auslagen ${b} (behält sie)</span><span>${eur(r.auslB)}</span></div>
+          <div><span>− Auslagen ${b} (wird erstattet)</span><span>${eur(r.auslB)}</span></div>
           <div><span>− Taschengeld ${b}</span><span>${eur(r.tg)}</span></div>
           <div class="sum"><span>= Ausgleich an ${a}</span><span>${eur(ausg)}</span></div>
           <div class="gap"></div>
@@ -440,9 +449,10 @@ function expRow(e) {
 // ---------------------------------------------------------------- Ansicht: Töpfe
 function viewPots() {
   const m = curMonth();
-  const pots = model.pot;
+  const pots = orderedPots();
   const sum = pots.reduce((t, p) => t + model.balance(p, 'pot', m), 0);
   const rl = model.fix.filter((f) => Number(f.interval) !== 1);
+  const rlMode = FIX_SORTS.some(([k]) => k === upref().rlSort) ? upref().rlSort : 'cat';
   const tg = model.tgBalance(m);
   const moves = model.bookingsFor(model.TG).filter((b) => b.month === m);
   return `${header('Töpfe', { month: true })}
@@ -456,8 +466,14 @@ function viewPots() {
       <button class="btn wide" data-action="tg-new">↔ Tagesgeld verschieben</button>
     </section>
     <section class="card">
-      <div class="h2row"><h2>Spartöpfe</h2><button class="btn small" data-action="pot-new">${ICON.plus}Topf</button></div>
-      ${pots.map((p) => {
+      <div class="h2row"><h2>Spartöpfe</h2>${sortingPots
+        ? '<button class="btn small primary" data-action="pot-sort-done">Fertig</button>'
+        : `<span class="btns"><button class="btn small" data-action="pot-sort">↕ Sortieren</button><button class="btn small" data-action="pot-new">${ICON.plus}Topf</button></span>`}</div>
+      ${sortingPots ? `<p class="muted small">Am Griff ≡ ziehen oder mit den Pfeilen verschieben.</p><div class="sortlist">${pots.map((p, i) => `<div class="pot sortrow" data-id="${esc(p.id)}">
+          <span class="handle" aria-label="Ziehen">≡</span><div class="grow"><b>${esc(p.name)}</b></div>
+          <button class="iconbtn" data-action="pot-move" data-id="${esc(p.id)}" data-d="-1" aria-label="Nach oben" ${i ? '' : 'disabled'}>${ICON.up}</button>
+          <button class="iconbtn down" data-action="pot-move" data-id="${esc(p.id)}" data-d="1" aria-label="Nach unten" ${i < pots.length - 1 ? '' : 'disabled'}>${ICON.up}</button>
+        </div>`).join('')}</div>` : pots.map((p) => {
         const bal = model.balance(p, 'pot', m);
         const rate = model.potRate(p, m);
         return `<a class="pot" href="#/topf/${esc(p.id)}">
@@ -468,12 +484,10 @@ function viewPots() {
     </section>
     <section class="card">
       <h2>Rücklagen Fixkosten</h2>
-      ${rl.map((f) => {
-        const bal = model.balance(f, 'fix', m);
-        return `<a class="pot" href="#/topf/${esc(f.id)}">
-          <div><b>${esc(f.name)}</b><small>${esc(fixSub(f, m))}</small></div>
-          <b class="${bal < -0.005 ? 'neg' : ''}">${eur(bal)}</b></a>`;
-      }).join('') || '<p class="muted small">Keine.</p>'}
+      ${rl.length ? sortSelect('rlSort', rlMode, true) : ''}
+      ${sortFix(rl, rlMode, m).map((g) => (g.name ? `<div class="grp catgrp"><span>${esc(g.name)}</span><span></span></div>` : '') + g.items.map((f) => `<a class="pot" href="#/topf/${esc(f.id)}">
+          <div><b>${esc(f.name)}</b><small>${esc(fixSubFor(f, m, rlMode))}</small></div>
+          ${fixRight(f, m, rlMode, true)}</a>`).join('')).join('') || '<p class="muted small">Keine.</p>'}
     </section>
   </div>`;
 }
@@ -564,6 +578,7 @@ function viewExpenses() {
 function viewFix() {
   const m = curMonth();
   const r = model.month(m);
+  const fixMode = FIX_SORTS.some(([k]) => k === upref().fixSort && k !== 'bal') ? upref().fixSort : 'cat';
   return `${header('Fixkosten', { month: true })}
   <div class="content">
     <section class="card hero small">
@@ -574,17 +589,72 @@ function viewFix() {
     ${loanTeaser()}
     <section class="card">
       <div class="h2row"><h2>Posten</h2><button class="btn small" data-action="fix-new">${ICON.plus}Posten</button></div>
-      ${fixGroups().map((g) => {
-        const sub = g.items.reduce((t, f) => t + model.fixInfo(f, m).rate, 0);
-        return `<div class="grp catgrp"><span>${esc(g.name)}</span><span>${eur(sub)}</span></div>` + g.items.map((f) => {
-          const info = model.fixInfo(f, m);
-          return `<button class="pot tap" data-action="fix-edit" data-id="${esc(f.id)}">
-          <div><b>${esc(f.name)}</b><small>${esc(fixSub(f, m))}</small></div>
-          <span class="right"><b>${eur(info.rate)}</b><small>pro Monat</small></span></button>`;
-        }).join('');
-      }).join('') || '<p class="muted small">Noch keine Fixkosten.</p>'}
+      ${sortSelect('fixSort', fixMode)}
+      ${sortFix(model.fix, fixMode, m).map((g) => (g.name ? `<div class="grp catgrp"><span>${esc(g.name)}</span><span>${eur(g.sum)}</span></div>` : '') + g.items.map((f) => `<button class="pot tap" data-action="fix-edit" data-id="${esc(f.id)}">
+          <div><b>${esc(f.name)}</b><small>${esc(fixSubFor(f, m, fixMode))}</small></div>
+          ${fixRight(f, m, fixMode, false)}</button>`).join('')).join('') || '<p class="muted small">Noch keine Fixkosten.</p>'}
     </section>
   </div>`;
+}
+
+// ---------------------------------------------------------------- Sortierung (pro Person)
+let sortingPots = false;
+const uprefId = () => `u-${me ? me.id : 0}`;
+function upref() { return (recs[uprefId()] && recs[uprefId()].data) || {}; }
+function setUpref(patch) { change('upref', uprefId(), { ...upref(), ...patch }); }
+function orderedPots() {
+  const ord = upref().potOrder || [];
+  const pos = (id) => { const i = ord.indexOf(id); return i < 0 ? 1e6 : i; };
+  return model.pot.map((p, i) => ({ p, i })).sort((a, b) => (pos(a.p.id) - pos(b.p.id)) || (a.i - b.i)).map((x) => x.p);
+}
+const FIX_SORTS = [
+  ['cat', 'Kategorie'], ['iv', 'Intervall'], ['year', 'Jahresbetrag'], ['month', 'Monatsbetrag'],
+  ['due', 'Nächste Abbuchung'], ['name', 'Name (A–Z)'], ['bal', 'Stand der Rücklage'],
+];
+function nextDue(f, m) {
+  const iv = Number(f.interval) || 0;
+  if (iv <= 0) return null;
+  for (let k = 0; k < 13; k++) { const mm = C.addMonths(m, k); if (model.fixInfo(f, mm).due) return mm; }
+  return null;
+}
+function sortFix(items, mode, m) {
+  const rate = (f) => model.fixInfo(f, m).rate;
+  const sub = (list) => list.reduce((t, f) => t + rate(f), 0);
+  if (mode === 'iv') {
+    const order = [[1, 'Monatlich'], [3, 'Vierteljährlich'], [6, 'Halbjährlich'], [12, 'Jährlich'], [0, 'Individuell']];
+    return order.map(([k, n]) => ({ name: n, items: items.filter((f) => (Number(f.interval) || 0) === k) }))
+      .filter((g) => g.items.length).map((g) => ({ ...g, sum: sub(g.items) }));
+  }
+  if (mode === 'cat') {
+    const groups = model.categories.map((c) => ({ id: c.id, name: c.name, items: [] }));
+    const none = { id: '', name: 'Ohne Kategorie', items: [] };
+    for (const f of items) (groups.find((x) => x.id === f.cat) || none).items.push(f);
+    return [...groups, none].filter((g) => g.items.length).map((g) => ({ ...g, sum: sub(g.items) }));
+  }
+  const list = items.slice();
+  const byName = (a, b) => String(a.name).localeCompare(String(b.name), 'de');
+  if (mode === 'year' || mode === 'month') list.sort((a, b) => (rate(b) - rate(a)) || byName(a, b));
+  else if (mode === 'due') list.sort((a, b) => ((nextDue(a, m) || '9999') .localeCompare(nextDue(b, m) || '9999')) || byName(a, b));
+  else if (mode === 'bal') list.sort((a, b) => (model.balance(b, 'fix', m) - model.balance(a, 'fix', m)) || byName(a, b));
+  else list.sort(byName);
+  return [{ name: '', items: list }];
+}
+function sortSelect(key, value, withBal) {
+  return `<label class="sortsel"><span>Sortieren:</span><select data-sort="${key}">${FIX_SORTS.filter(([k]) => withBal || k !== 'bal')
+    .map(([k, l]) => `<option value="${k}" ${value === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+}
+function fixRight(f, m, mode, isRl) {
+  if (isRl) {
+    const bal = model.balance(f, 'fix', m);
+    return `<b class="${bal < -0.005 ? 'neg' : ''}">${eur(bal)}</b>`;
+  }
+  const r = model.fixInfo(f, m).rate;
+  if (mode === 'year') return `<span class="right"><b>${eur(r * 12)}</b><small>pro Jahr</small></span>`;
+  return `<span class="right"><b>${eur(r)}</b><small>pro Monat</small></span>`;
+}
+function fixSubFor(f, m, mode) {
+  if (mode === 'due') { const d = nextDue(f, m); return `${fixSub(f, m)}${d && Number(f.interval) > 1 ? ` · nächste: ${monthShort(d)}` : ''}`; }
+  return fixSub(f, m);
 }
 
 function fixGroups() {
@@ -959,9 +1029,9 @@ function viewSettings() {
   <div class="content">
     <section class="card">
       <h2>Haushalt</h2>
-      <label class="field"><span>Wer zahlt alles (Fixkosten, Sparen, Haushaltsgeld)</span>
+      <label class="field"><span>Zahlende Person</span><small class="above">überweist Fixkosten, Sparraten und Haushaltsgeld</small>
         <input data-set="pa" value="${esc(model.persons.a)}" autocomplete="off"></label>
-      <label class="field"><span>Wer gleicht aus</span>
+      <label class="field"><span>Ausgleichende Person</span><small class="above">gleicht ihren Anteil mit einer Überweisung aus</small>
         <input data-set="pb" value="${esc(model.persons.b)}" autocomplete="off"></label>
       <label class="field"><span>Startmonat (ab hier wird gerechnet)</span>
         <input type="month" data-set="start" value="${esc(s.start || '')}"></label>
@@ -1056,6 +1126,7 @@ document.addEventListener('change', (e) => {
   const t = e.target;
   if (!$('#main').contains(t)) return;
   const d = t.dataset;
+  if (d.sort) { setUpref({ [d.sort]: t.value }); return; }
   if (d.action === 'month-pick') { if (C.isYm(t.value)) setMonth(t.value); return; }
   if (d.action === 'import') { importFile(t.files && t.files[0]); t.value = ''; return; }
   const m = curMonth();
@@ -1447,6 +1518,15 @@ document.addEventListener('click', (e) => {
     case 'book-new': bookSheet(el.dataset.id, el.dataset.type); break;
     case 'book-edit': bookSheet(null, null, el.dataset.id); break;
     case 'tg-new': tgSheet(null); break;
+    case 'pot-sort': sortingPots = true; render(); break;
+    case 'pot-sort-done': sortingPots = false; render(); break;
+    case 'pot-move': {
+      const ids = orderedPots().map((p) => p.id);
+      const i = ids.indexOf(el.dataset.id);
+      const j = i + Number(el.dataset.d);
+      if (i >= 0 && j >= 0 && j < ids.length) { [ids[i], ids[j]] = [ids[j], ids[i]]; setUpref({ potOrder: ids }); }
+      break;
+    }
     case 'loan-new': loanSheet(null); break;
     case 'loan-edit': loanSheet(el.dataset.id); break;
     case 'stat-range': prefs.statRange = el.dataset.v; savePrefs(); render(); break;
@@ -1469,7 +1549,46 @@ document.addEventListener('click', (e) => {
     default: break;
   }
 });
-window.addEventListener('hashchange', () => { closeSheet(); render(); $('#main').scrollTop = 0; window.scrollTo(0, 0); });
+// Ziehen zum Sortieren (Finger oder Maus)
+document.addEventListener('pointerdown', (e) => {
+  const h = e.target.closest('.sortrow .handle');
+  if (!h) return;
+  e.preventDefault();
+  const row = h.closest('.sortrow');
+  const list = row.parentElement;
+  row.classList.add('dragging');
+  let lastY = e.clientY;
+  let raf = null;
+  const place = () => {
+    const rows = [...list.querySelectorAll('.sortrow:not(.dragging)')];
+    const after = rows.find((r) => { const bx = r.getBoundingClientRect(); return lastY < bx.top + bx.height / 2; });
+    if (after) { if (row.nextElementSibling !== after) list.insertBefore(row, after); } else if (list.lastElementChild !== row) list.appendChild(row);
+  };
+  const tick = () => {
+    // am oberen/unteren Rand automatisch mitscrollen
+    const edge = 110;
+    if (lastY < edge + 60) window.scrollBy(0, -10);
+    else if (lastY > window.innerHeight - edge) window.scrollBy(0, 10);
+    place();
+    raf = requestAnimationFrame(tick);
+  };
+  const move = (ev) => { lastY = ev.clientY; ev.preventDefault(); };
+  const up = () => {
+    cancelAnimationFrame(raf);
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', up);
+    document.removeEventListener('pointercancel', up);
+    row.classList.remove('dragging');
+    const ids = [...list.querySelectorAll('.sortrow')].map((r) => r.dataset.id);
+    setUpref({ potOrder: ids });
+  };
+  document.addEventListener('pointermove', move, { passive: false });
+  document.addEventListener('pointerup', up);
+  document.addEventListener('pointercancel', up);
+  raf = requestAnimationFrame(tick);
+});
+window.addEventListener('hashchange', () => {
+  sortingPots = false; closeSheet(); render(); $('#main').scrollTop = 0; window.scrollTo(0, 0); });
 
 // ---------------------------------------------------------------- Kleinkram
 let toastTimer = null;
