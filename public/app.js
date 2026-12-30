@@ -5,6 +5,11 @@ const C = window.FinCalc;
 // ---------------------------------------------------------------- Was ist neu
 const CHANGELOG = [
   {
+    version: '1.4.1',
+    title: 'Klarerer Hinweis',
+    items: [['🧾', 'Auslagen: Der Hinweis sagt jetzt deutlicher, dass Ausgaben aus dem Vormonat bei der Abrechnung des gewählten Monats ausgeglichen werden.']],
+  },
+  {
     version: '1.4.0',
     title: 'Sortieren',
     items: [
@@ -565,7 +570,7 @@ function viewExpenses() {
   const r = model.month(m);
   return `${header('Auslagen', { month: true })}
   <div class="content">
-    <p class="note">Was ihr für den Haushalt aus eigener Tasche bezahlt habt. Wird bei der Abrechnung von ${monthName(m)} ausgeglichen.</p>
+    <p class="note">Was ihr für den Haushalt im ${MONTHS[C.calMonth(C.addMonths(m, -1)) - 1]} aus eigener Tasche bezahlt habt, wird hier eingetragen und bei der Abrechnung von ${monthName(m)} ausgeglichen.</p>
     <section class="card">
       ${r.exps.length ? r.exps.map(expRow).join('') : '<p class="muted small">Noch keine Auslagen in diesem Monat.</p>'}
       <div class="totals"><span>${P('a')}: ${eur(r.auslA)}</span><span>${P('b')}: ${eur(r.auslB)}</span></div>
