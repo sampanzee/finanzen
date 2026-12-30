@@ -12,6 +12,7 @@ Haushaltsplanung für die Familie – Ersatz für die Finanz-Tabelle.
 - Einnahmen wie Kindergeld oder Rente laufen automatisch weiter
 - Soll-Kontostände mit Ist-Vergleich
 - Funktioniert offline, gleicht sich live zwischen allen Geräten ab, als App aufs Handy installierbar
+- Kontoauszüge (C24, PDF) prüfen: Abbuchungen gegen Fixkosten, Entnahmen per Tipp zuordnen, Kontostand – alles auf dem Gerät (pdf.js, Apache-2.0, unter public/vendor/pdfjs)
 - Sicherung herunterladen / Daten importieren (JSON)
 - Keine externen Pakete: Node.js 22 mit eingebauter SQLite-Datenbank
 

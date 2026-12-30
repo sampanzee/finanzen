@@ -291,3 +291,24 @@ small.inl { display: inline; }
 .sortrow .iconbtn[disabled] { opacity: .25; }
 .iconbtn.down svg { transform: rotate(180deg); }
 .field small.above { margin: -2px 0 6px; }
+
+/* Kontoauszug */
+.txrow { display: flex; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; text-align: left; }
+.tx-main { min-width: 0; flex: 1; }
+.tx-main b { display: block; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tx-main small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.txrow > b { white-space: nowrap; font-size: 14.5px; }
+.txrow.isdone { opacity: .55; }
+.tapwrap { display: block; width: 100%; }
+.tapwrap:active { background: var(--surface-2); }
+.tapwrap.sub .txrow { padding-left: 12px; border-bottom: 0; }
+.prop { display: block; font-size: 12.5px; color: var(--c); font-weight: 600; margin-top: 2px; }
+.propwrap { display: flex; align-items: center; gap: 8px; }
+.propwrap .tapwrap { flex: 1; min-width: 0; }
+.fixchk { border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+.fixchk .line { border-bottom: 0; }
+.fixchk .ic { display: inline-block; width: 18px; }
+.st-ok .ic { color: var(--pos); } .st-amount .ic, .st-month .ic { color: var(--warn); } .st-missing .ic { color: var(--neg); }
+.btnrow { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 8px; }
+.actions2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+input.money.short { width: 70px; }

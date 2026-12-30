@@ -1,6 +1,6 @@
 /* Finanzen – Service Worker: hält die App offline verfügbar. */
 const CACHE = 'finanzen-__BUILD__'; // wird vom Server automatisch durch die aktuelle Version ersetzt
-const SHELL = ['/', '/app.css', '/calc.js', '/app.js', '/icons/icon-192.png', '/icons/icon-512.png'];
+const SHELL = ['/', '/app.css', '/calc.js', '/bank.js', '/app.js', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

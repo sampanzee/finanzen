@@ -5,6 +5,16 @@ const C = window.FinCalc;
 // ---------------------------------------------------------------- Was ist neu
 const CHANGELOG = [
   {
+    version: '1.5.0',
+    title: 'Kontoauszüge prüfen',
+    items: [
+      ['📄', 'Monat → „Kontoauszug prüfen“: C24-Auszug (PDF) vom Haushalts- oder Sparkonto auswählen – er wird nur auf dem Handy gelesen.'],
+      ['✅', 'Die App vergleicht Abbuchungen mit euren Fixkosten: passt, anderer Betrag (mit „übernehmen“), anderer Monat oder fehlt.'],
+      ['🏦', 'Entnahmen und Rückbuchungen ordnet ihr per Tipp einem Topf zu – die Buchung legt die App selbst an und merkt sich die Zuordnung.'],
+      ['📅', 'Eigene Überweisungen ab dem 25. zählen zur Abrechnung des Folgemonats. Eingänge und Kontostand werden dazu passend geprüft.'],
+    ],
+  },
+  {
     version: '1.4.1',
     title: 'Klarerer Hinweis',
     items: [['🧾', 'Auslagen: Der Hinweis sagt jetzt deutlicher, dass Ausgaben aus dem Vormonat bei der Abrechnung des gewählten Monats ausgeglichen werden.']],
@@ -310,12 +320,13 @@ function render() {
       case 'fixkosten': html = viewFix(); break;
       case 'auswertung': html = viewStats(); break;
       case 'kredite': html = viewLoans(); break;
+      case 'auszug': html = viewBank(); break;
       case 'kredit': html = viewLoan(r.arg); break;
       case 'einstellungen': html = viewSettings(); break;
       default: html = viewMonth();
     }
   }
-  const tab = { topf: 'toepfe', einstellungen: '', kredite: 'fixkosten', kredit: 'fixkosten' }[r.page] ?? r.page;
+  const tab = { topf: 'toepfe', einstellungen: '', kredite: 'fixkosten', kredit: 'fixkosten', auszug: 'monat' }[r.page] ?? r.page;
   main.innerHTML = html + nav(tab);
   main.dataset.page = `${r.page}/${r.arg}`;
   if (samePage) main.scrollTop = scroll;
@@ -435,6 +446,7 @@ function viewMonth() {
       ${kontoBlock('Haushaltskonto', r.sollH, r.istH, 'istH')}
       ${kontoBlock('Sparkonto', r.sollS, r.istS, 'istS')}
       <div class="line"><span class="muted">Dazu auf Tagesgeld</span><span>${eur(r.tagesgeld)}</span></div>
+      <a class="btn wide" href="#/auszug">📄 Kontoauszug prüfen</a>
     </section>
   </div>`;
 }
@@ -893,6 +905,440 @@ function loanSheet(id) {
   }, l ? { del: () => { change('loan', l.id, null, true); location.hash = '#/kredite'; }, delAsk: `Kredit „${l.name}“ löschen?` } : {});
 }
 
+// ---------------------------------------------------------------- Kontoauszug prüfen
+const FB = window.FinBank;
+const BANK_OWN_DEFAULT = ['C24 Smartkonto', 'Haushaltsausgaben', 'Urlaubsausgaben', 'Sparen für Geldanlage', 'Fixkosten', 'Sparen'];
+function bankCfg() {
+  const b = (S() && S().bank) || {};
+  return {
+    cutoff: Number(b.cutoff) || 25,
+    fixAcc: b.fixAcc || 'Fixkosten',
+    sparAcc: b.sparAcc || 'Sparen',
+    own: Array.isArray(b.own) ? b.own : [...BANK_OWN_DEFAULT, model.persons.a, model.persons.b],
+    rules: Array.isArray(b.rules) ? b.rules : [],
+  };
+}
+function saveBank(patch) { saveSettings({ bank: { ...((S() && S().bank) || {}), ...bankCfg(), ...patch } }); }
+const bankState = { list: [], override: {}, busy: false, error: '' };
+let pdfjsLib = null;
+async function loadPdfJs() {
+  if (!pdfjsLib) {
+    pdfjsLib = await import('/vendor/pdfjs/pdf.min.mjs');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
+  }
+  return pdfjsLib;
+}
+async function bankLoadFiles(files) {
+  bankState.busy = true; bankState.error = ''; render();
+  try {
+    const lib = await loadPdfJs();
+    for (const f of files) {
+      const pages = await FB.pdfLines(lib, new Uint8Array(await f.arrayBuffer()));
+      const st = FB.parseStatement(pages);
+      if (!st.month || !st.txs.length) throw new Error(`„${f.name}“ sieht nicht wie ein C24-Kontoauszug aus.`);
+      bankState.list = bankState.list.filter((x) => !(x.account === st.account && x.month === st.month));
+      bankState.list.push(st);
+    }
+    bankState.list.sort((a, b) => a.month.localeCompare(b.month) || a.account.localeCompare(b.account));
+  } catch (e) {
+    bankState.error = e.message || 'Die Datei konnte nicht gelesen werden.';
+  }
+  bankState.busy = false;
+  render();
+}
+const ownTokens = () => bankCfg().own.map((o) => FB.norm(o).split(' ').filter(Boolean)).filter((t) => t.length);
+function isOwn(who) {
+  const w = FB.norm(who).split(' ');
+  return ownTokens().some((toks) => toks.every((t) => w.includes(t)));
+}
+function acctKey(st) {
+  const c = bankCfg();
+  if (st.account === c.fixAcc) return 'fix';
+  if (st.account === c.sparAcc) return 'spar';
+  return null;
+}
+const doneId = (key, st) => `bk-${key}-${st.month}`;
+const doneMap = (key, st) => ((recs[doneId(key, st)] && recs[doneId(key, st)].data.fps) || {});
+function markDone(key, st, entries) {
+  const id = doneId(key, st);
+  const fps = { ...doneMap(key, st) };
+  for (const [f, v] of entries) fps[f] = v;
+  change('bank', id, { fps });
+}
+function txMonth(st, tx) {
+  if (bankState.override[tx.fp]) return bankState.override[tx.fp];
+  const base = tx.date.slice(0, 7);
+  return isOwn(tx.who) && tx.day >= bankCfg().cutoff ? C.addMonths(base, 1) : base;
+}
+function expectedFix(f, m) { const i = model.fixInfo(f, m); return i.amount || 0; }
+function amountFit(amount, exp) {
+  if (!exp) return -0.3;
+  const a = Math.abs(amount);
+  if (Math.abs(a - exp) <= Math.max(1, exp * 0.05)) return 0.5;
+  const rel = Math.min(1, Math.abs(a - exp) / exp);
+  return a < exp ? -0.6 * rel : -rel;
+}
+const personStop = () => new Set([model.persons.a, model.persons.b].flatMap((n) => FB.norm(n).split(' ')).filter(Boolean));
+// bester Vorschlag für eine Buchung
+function propose(key, st, tx, m) {
+  const text = `${tx.who} ${tx.purpose}`;
+  const targets = [...model.fix.map((x) => ({ x, kind: 'fix' })), ...model.pot.map((x) => ({ x, kind: 'pot' }))];
+  // 1. gelernte Regeln
+  let best = null;
+  for (const r of bankCfg().rules) {
+    if (r.acc && r.acc !== key) continue;
+    const sc = FB.ruleScore(r, tx);
+    if (sc < 1) continue;
+    let pen = 0;
+    const t = targets.find((y) => y.x.id === r.target);
+    if (r.act !== 'ignore' && !t) continue;
+    if (t && t.kind === 'fix' && r.act === 'fix') pen = -amountFit(tx.amount, expectedFix(t.x, m)) * 0.5;
+    const score = sc - pen;
+    if (!best || score > best.score) best = { act: r.act, target: r.target, score, how: 'rule' };
+  }
+  if (best) return best;
+  // 2. Namen ähnlich
+  const pool = key === 'fix' ? targets.filter((y) => y.kind === 'fix') : targets.filter((y) => y.kind === 'pot');
+  const stop = personStop();
+  for (const t of pool) {
+    const sc = FB.nameScore(t.x.name, text, stop);
+    if (sc < 0.5) continue;
+    const score = sc + (t.kind === 'fix' ? amountFit(tx.amount, expectedFix(t.x, m)) : 0);
+    if (score < 0.2) continue;
+    if (!best || score > best.score) {
+      let act;
+      if (t.kind === 'fix') act = Number(t.x.interval) > 0 ? 'fix' : (tx.amount < 0 ? 'out' : 'back');
+      else act = tx.amount < 0 ? 'out' : 'back';
+      best = { act, target: t.x.id, score, how: 'name' };
+    }
+  }
+  return best;
+}
+function alreadyBooked(target, m, amount, act) {
+  return model.book.some((b) => b.target === target && b.month === m && Math.abs(Math.abs(Number(b.amount)) - Math.abs(amount)) < 0.005
+    && ((act === 'out' && b.type === 'out') || (act === 'back' && (b.type === 'adj' || b.type === 'in'))));
+}
+function analyzeStatement(st) {
+  const key = acctKey(st);
+  const done = key ? doneMap(key, st) : {};
+  const start = model.start;
+  const res = { key, st, rows: [], eingang: {}, fixStatus: [], months: [] };
+  for (const tx of st.txs) {
+    const m = txMonth(st, tx);
+    const own = isOwn(tx.who);
+    const row = { tx, m, own, done: done[tx.fp] || null, pre: !start || m < start };
+    if (!row.done && !row.pre && key) {
+      if (own && tx.amount > 0) row.prop = propose(key, st, tx, m) || { act: 'eingang' };
+      else row.prop = propose(key, st, tx, m);
+      if (row.prop && row.prop.act === 'eingang' && !(own && tx.amount > 0)) row.prop = null;
+      if (row.prop && (row.prop.act === 'out' || row.prop.act === 'back')) row.booked = alreadyBooked(row.prop.target, m, tx.amount, row.prop.act);
+    }
+    res.rows.push(row);
+  }
+  if (!key) return res;
+  // Eingänge je Abrechnungsmonat
+  const nextM = C.addMonths(st.month, 1);
+  for (const mm of [st.month, nextM]) {
+    if (!start || mm < start) continue;
+    const ins = res.rows.filter((r) => r.m === mm && ((r.prop && r.prop.act === 'eingang') || (r.done && r.done[0] === 'eingang')));
+    if (!ins.length) continue;
+    const r = model.month(mm);
+    res.eingang[mm] = { rows: ins, sum: ins.reduce((t, x) => t + x.tx.amount, 0), expected: key === 'fix' ? r.toHaushalt : r.toSpar };
+  }
+  // Fixkosten-Posten prüfen
+  if (key === 'fix') {
+    for (const mm of [st.month, nextM]) {
+      if (!start || mm < start) continue;
+      const full = mm === st.month;
+      const by = new Map();
+      for (const r of res.rows) {
+        if (r.m !== mm) continue;
+        const a = r.done ? (r.done[0] === 'fix' ? r.done[1] : null) : (r.prop && r.prop.act === 'fix' ? r.prop.target : null);
+        if (!a) continue;
+        const e = by.get(a) || [];
+        e.push(r);
+        by.set(a, e);
+      }
+      const list = [];
+      for (const f of model.fix) {
+        const info = model.fixInfo(f, mm);
+        const iv = Number(f.interval) || 0;
+        const rows = by.get(f.id) || [];
+        const sum = -rows.reduce((t, x) => t + x.tx.amount, 0);
+        const exp = info.due && iv > 0 ? info.amount : 0;
+        if (!rows.length && !exp) continue;
+        if (!rows.length && f.noCheck) continue;
+        if (!rows.length && !full) continue;
+        let status;
+        const tol = Math.max(1, Math.abs(exp) * 0.05);
+        if (!rows.length) status = 'missing';
+        else if (!exp) status = 'month';
+        else if (Math.abs(sum - exp) <= tol) status = 'ok';
+        else status = 'amount';
+        list.push({ f, m: mm, rows, sum, exp, status, open: rows.some((x) => !x.done) });
+      }
+      const order = { amount: 0, month: 1, missing: 2, ok: 3 };
+      list.sort((a, b) => order[a.status] - order[b.status] || String(a.f.name).localeCompare(String(b.f.name), 'de'));
+      res.fixStatus.push({ m: mm, full, list });
+    }
+  }
+  // Kontostand
+  const later = res.rows.filter((r) => r.m > st.month).reduce((t, r) => t + r.tx.amount, 0);
+  res.istEnd = Math.round((st.end - later) * 100) / 100;
+  res.later = later;
+  const mr = model.month(st.month);
+  res.soll = key === 'fix' ? mr.sollH : mr.sollS;
+  return res;
+}
+function learnRule(key, tx, act, target) {
+  const who = FB.norm(tx.who);
+  if (!who) return;
+  const what = FB.whatWord(tx.purpose);
+  const rules = bankCfg().rules.filter((r) => !(r.who === who && (r.what || '') === what && (r.acc || key) === key));
+  rules.push({ acc: key, who, what, act, target: target || null });
+  saveBank({ rules });
+}
+function applyAction(res, row, act, target, m, learn) {
+  const { key, st } = res;
+  const tx = row.tx;
+  if ((act === 'out' || act === 'back') && target && !alreadyBooked(target, m, tx.amount, act)) {
+    const f = findItem(target);
+    change('book', uid('b'), {
+      target, type: act === 'out' ? 'out' : 'adj', amount: Math.abs(tx.amount), month: m,
+      text: (tx.purpose || tx.who).slice(0, 60), t: Date.now(), src: 'auszug',
+    });
+    void f;
+  }
+  markDone(key, st, [[tx.fp, [act, target || null, m]]]);
+  if (learn && act !== 'eingang') learnRule(key, tx, act, target);
+}
+function stLabel(st) {
+  const k = acctKey(st);
+  return `${k === 'fix' ? 'Haushaltskonto' : k === 'spar' ? 'Sparkonto' : st.account} · ${monthName(st.month)}`;
+}
+const txLine = (r, extra = '') => `<div class="txrow ${r.done ? 'isdone' : ''}">
+  <div class="tx-main"><b>${esc(r.tx.who)}</b><small>${esc(r.tx.date.slice(8, 10))}.${esc(r.tx.date.slice(5, 7))}. · ${esc(r.tx.purpose || r.tx.type).slice(0, 70)}</small>${extra}</div>
+  <b class="${r.tx.amount < 0 ? '' : 'pos'}">${r.tx.amount > 0 ? '+' : ''}${eur(r.tx.amount)}</b></div>`;
+function propText(p, row) {
+  if (!p) return '';
+  const t = p.target ? findItem(p.target) : null;
+  const n = t ? esc(t.item.name) : '';
+  if (p.act === 'fix') return `Abbuchung „${n}“`;
+  if (p.act === 'out') return row && row.booked ? `schon als Entnahme bei „${n}“ gebucht` : `Entnahme aus „${n}“`;
+  if (p.act === 'back') return row && row.booked ? `schon bei „${n}“ gebucht` : `zurück in „${n}“`;
+  if (p.act === 'ignore') return 'ignorieren';
+  if (p.act === 'eingang') return 'Eingang (Überweisung)';
+  return '';
+}
+function viewBank() {
+  const results = bankState.list.map(analyzeStatement);
+  bankState.results = results;
+  const body = results.map((res, si) => {
+    const { st, key } = res;
+    if (!key) {
+      return `<section class="card"><h2>${esc(st.account)} · ${monthName(st.month)}</h2>
+        <p class="note">Dieses Konto ist noch keinem App-Konto zugeordnet.</p>
+        <div class="actions2"><button class="btn" data-action="bank-map" data-acc="${esc(st.account)}" data-k="fix">Ist das Haushaltskonto</button>
+        <button class="btn" data-action="bank-map" data-acc="${esc(st.account)}" data-k="spar">Ist das Sparkonto</button></div>
+        <p class="muted small">Ein Girokonto (z. B. Smartkonto) wird nicht gebraucht – dann einfach ignorieren.</p></section>`;
+    }
+    const nextM = C.addMonths(st.month, 1);
+    const open = res.rows.filter((r) => !r.done && !r.pre);
+    const props = open.filter((r) => r.prop && r.prop.act !== 'fix' && r.prop.act !== 'eingang');
+    const unassigned = open.filter((r) => !r.prop);
+    const pre = res.rows.filter((r) => r.pre && !r.done);
+    const doneRows = res.rows.filter((r) => r.done);
+    const diff = res.istEnd - res.soll;
+    const curIst = key === 'fix' ? model.month(st.month).istH : model.month(st.month).istS;
+    let html = `<section class="card"><h2>${esc(stLabel(st))}</h2>
+      <div class="line"><span>Endsaldo laut Auszug</span><span>${eur(st.end)}</span></div>
+      ${Math.abs(res.later) > 0.005 ? `<div class="line"><span>davon schon für ${MONTHS[C.calMonth(nextM) - 1]}</span><span>${eur(res.later)}</span></div>` : ''}
+      <div class="line sum"><span>Ist Ende ${MONTHS[C.calMonth(st.month) - 1]}</span><b>${eur(res.istEnd)}</b></div>
+      <div class="line"><span>Soll laut App</span><span>${eur(res.soll)}</span></div>
+      <div class="line ${Math.abs(diff) < 0.005 ? 'ok' : 'warn'}"><span>Differenz</span><b>${Math.abs(diff) < 0.005 ? 'passt ✓' : eur(diff)}</b></div>
+      ${curIst !== null && Math.abs(curIst - res.istEnd) < 0.005 ? '<p class="muted small">Als Ist-Stand übernommen ✓</p>'
+        : `<button class="btn wide" data-action="bank-ist" data-i="${si}">Als Ist-Stand für ${MONTHS[C.calMonth(st.month) - 1]} übernehmen</button>`}
+    </section>`;
+    for (const [mm, e] of Object.entries(res.eingang)) {
+      const ok = Math.abs(e.sum - e.expected) < 0.005;
+      const openIns = e.rows.filter((r) => !r.done);
+      html += `<section class="card"><h2>Eingänge für ${monthName(mm)}</h2>
+        ${e.rows.map((r) => `<button class="tapwrap" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r)}</button>`).join('')}
+        <div class="line sum"><span>Summe</span><b>${eur(e.sum)}</b></div>
+        <div class="line"><span>laut Abrechnung</span><span>${eur(e.expected)}</span></div>
+        <div class="line ${ok ? 'ok' : 'warn'}"><span>Differenz</span><b>${ok ? 'passt ✓' : eur(e.sum - e.expected)}</b></div>
+        ${openIns.length ? `<button class="btn wide" data-action="bank-ok-in" data-i="${si}" data-m="${mm}">Eingänge bestätigen</button>` : ''}
+      </section>`;
+    }
+    for (const g of res.fixStatus) {
+      if (!g.list.length) continue;
+      const okOpen = g.list.filter((x) => x.status === 'ok' && x.open);
+      html += `<section class="card"><h2>Fixkosten ${monthName(g.m)}${g.full ? '' : ' (bisher)'}</h2>
+        ${g.list.map((x) => {
+          const icon = { ok: '✓', amount: '⚠', month: '⚠', missing: '✗' }[x.status];
+          let info = '';
+          let btns = '';
+          if (x.status === 'ok') info = `${eur(x.sum)}`;
+          if (x.status === 'amount') {
+            info = `${eur(x.sum)} statt ${eur(x.exp)}`;
+            if (x.open) btns = `<button class="btn small" data-action="bank-newamt" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Neuen Betrag ab ${MSHORT[C.calMonth(x.m) - 1]} übernehmen</button><button class="btn small" data-action="bank-okfix" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Passt so</button>`;
+          }
+          if (x.status === 'month') {
+            info = `${eur(x.sum)} abgebucht, erwartet ${dueMonths(x.f).replace('fällig ', 'im ')}`;
+            if (x.open) btns = `<button class="btn small" data-action="bank-due" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Fälligkeit auf ${MONTHS[C.calMonth(x.m) - 1]}</button><button class="btn small" data-action="bank-okfix" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Passt so</button>`;
+          }
+          if (x.status === 'missing') {
+            info = `erwartet ${eur(x.exp)} – nicht gefunden`;
+            btns = `<button class="btn small" data-action="bank-nocheck" data-id="${esc(x.f.id)}">Läuft nicht übers Konto – nicht prüfen</button>`;
+          }
+          return `<div class="fixchk st-${x.status}"><div class="line"><span><b class="ic">${icon}</b> ${esc(x.f.name)}</span><span class="small">${info}</span></div>
+            ${x.rows.length && x.status !== 'ok' ? x.rows.map((r) => `<button class="tapwrap sub" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r)}</button>`).join('') : ''}
+            ${btns ? `<div class="btnrow">${btns}</div>` : ''}</div>`;
+        }).join('')}
+        ${okOpen.length ? `<button class="btn wide primary" data-action="bank-ok-all" data-i="${si}" data-m="${g.m}">Alle ✓ bestätigen (${okOpen.length})</button>` : ''}
+      </section>`;
+    }
+    if (props.length) {
+      html += `<section class="card"><h2>Vorschläge</h2>
+        ${props.map((r) => `<div class="propwrap"><button class="tapwrap" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r, `<span class="prop">→ ${propText(r.prop, r)} · ${monthShort(r.m)}</span>`)}</button>
+          <button class="btn small primary" data-action="bank-ok" data-i="${si}" data-fp="${esc(r.tx.fp)}">✓</button></div>`).join('')}
+        <button class="btn wide" data-action="bank-ok-props" data-i="${si}">Alle Vorschläge bestätigen</button>
+      </section>`;
+    }
+    if (unassigned.length) {
+      html += `<section class="card"><h2>Noch zuordnen (${unassigned.length})</h2>
+        <p class="muted small">Antippen und auswählen, was es ist. Die App merkt es sich für die nächsten Monate.</p>
+        ${unassigned.map((r) => `<button class="tapwrap" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r, `<span class="prop muted">${monthShort(r.m)}</span>`)}</button>`).join('')}
+      </section>`;
+    }
+    if (pre.length || doneRows.length) {
+      html += `<section class="card"><details><summary class="muted">${pre.length ? `${pre.length} Buchungen vor dem Startmonat (nur Info)` : ''}${pre.length && doneRows.length ? ' · ' : ''}${doneRows.length ? `${doneRows.length} erledigt` : ''}</summary>
+        ${[...doneRows.map((r) => ({ r, t: `✓ ${propText({ act: r.done[0], target: r.done[1] })}` })), ...pre.map((r) => ({ r, t: 'vor Startmonat' }))]
+          .map(({ r, t }) => `<button class="tapwrap" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r, `<span class="prop muted">${t}</span>`)}</button>`).join('')}
+      </details></section>`;
+    }
+    return html;
+  }).join('');
+  return `${header('Kontoauszug prüfen', { back: true })}
+  <div class="content">
+    <section class="card">
+      <p class="small">C24-Kontoauszüge (PDF) vom Haushalts- und Sparkonto auswählen. Sie werden nur hier auf dem Gerät gelesen und nicht gespeichert.</p>
+      <label class="btn wide primary">📄 Kontoauszug auswählen<input type="file" accept="application/pdf,.pdf" multiple data-action="bank-file" hidden></label>
+      ${bankState.busy ? '<p class="muted small center">Wird gelesen …</p>' : ''}
+      ${bankState.error ? `<p class="err">${esc(bankState.error)}</p>` : ''}
+      ${bankState.list.length ? `<p class="muted small">Eigene Überweisungen ab dem ${bankCfg().cutoff}. zählen zur Abrechnung des Folgemonats.</p>` : ''}
+    </section>
+    ${body}
+  </div>`;
+}
+function bankFindRow(i, fpv) {
+  const res = bankState.results && bankState.results[Number(i)];
+  if (!res) return {};
+  return { res, row: res.rows.find((r) => r.tx.fp === fpv) };
+}
+function bankAssignSheet(res, row) {
+  const tx = row.tx;
+  const cur = row.done ? { act: row.done[0], target: row.done[1] } : (row.prop || { act: tx.amount < 0 ? (res.key === 'fix' ? 'fix' : 'out') : (row.own ? 'eingang' : 'back'), target: null });
+  const fixOpts = model.fix.map((f) => `<option value="${esc(f.id)}">${esc(f.name)}${Number(f.interval) === 0 ? ' (Rücklage)' : ''}</option>`).join('');
+  const potOpts = orderedPots().map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  const rlOpts = model.fix.filter((f) => Number(f.interval) !== 1).map((f) => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join('');
+  const acts = [['fix', 'Fixkosten-Abbuchung'], ['out', 'Entnahme'], ['back', 'Zurück in Topf'], ['eingang', 'Eingang'], ['ignore', 'Ignorieren']]
+    .filter(([k]) => (k === 'eingang' ? tx.amount > 0 : true) && (k === 'fix' ? res.key === 'fix' : true));
+  openSheet('Buchung zuordnen', `
+    ${txLine(row)}
+    ${field('Was ist das?', seg('act', cur.act, acts))}
+    <div class="tgt-fix">${field('Posten', `<select name="tfix">${fixOpts}</select>`)}</div>
+    <div class="tgt-pot">${field('Topf / Rücklage', `<select name="tpot"><optgroup label="Spartöpfe">${potOpts}</optgroup><optgroup label="Rücklagen Fixkosten">${rlOpts}</optgroup></select>`)}</div>
+    ${field('Abrechnungsmonat', `<select name="month">${monthOptions(row.m)}</select>`)}
+    <label class="chk"><input type="checkbox" name="learn" checked> künftig automatisch so zuordnen</label>
+    ${row.done ? '<p class="muted small">Schon erledigt. Eine neue Zuordnung legt eine Entnahme ggf. zusätzlich an – alte Buchung im Topf bei Bedarf löschen.</p>' : ''}
+    <div class="preview"></div>
+  `, (f) => {
+    const act = f.act.value;
+    const target = act === 'fix' ? f.tfix.value : (act === 'out' || act === 'back') ? f.tpot.value : null;
+    const m = f.month.value;
+    if (m < model.start) throw new Error('Der Monat liegt vor dem Startmonat.');
+    bankState.override[tx.fp] = m;
+    applyAction(res, row, act, target, m, f.learn.checked);
+  }, {
+    saveLabel: 'Zuordnen',
+    preview: (f) => {
+      const act = f.act.value;
+      $('.tgt-fix', f).hidden = act !== 'fix';
+      $('.tgt-pot', f).hidden = !(act === 'out' || act === 'back');
+      return act === 'out' ? '<small>Legt im Topf eine Entnahme an.</small>' : act === 'back' ? '<small>Bucht den Betrag als Korrektur zurück in den Topf (zählt nicht als Überweisung).</small>' : '';
+    },
+  });
+  setTimeout(() => {
+    const sh = $('#sheet form');
+    if (!sh) return;
+    if (cur.target && sh.tfix && model.fix.some((x) => x.id === cur.target)) sh.tfix.value = cur.target;
+    if (cur.target && sh.tpot) sh.tpot.value = cur.target;
+    refreshSheetPreview();
+  }, 0);
+}
+function bankAction(a, el) {
+  const res = bankState.results && bankState.results[Number(el.dataset.i)];
+  if (!res && a !== 'bank-map') return;
+  switch (a) {
+    case 'bank-map': saveBank({ [el.dataset.k === 'fix' ? 'fixAcc' : 'sparAcc']: el.dataset.acc }); break;
+    case 'bank-ist': {
+      const { id, cur } = monthRec(res.st.month);
+      cur[res.key === 'fix' ? 'istH' : 'istS'] = res.istEnd;
+      change('month', id, cur);
+      toast('Ist-Stand übernommen');
+      break;
+    }
+    case 'bank-assign': { const { row } = bankFindRow(el.dataset.i, el.dataset.fp); if (row) bankAssignSheet(res, row); break; }
+    case 'bank-ok': {
+      const { row } = bankFindRow(el.dataset.i, el.dataset.fp);
+      if (row && row.prop) applyAction(res, row, row.prop.act, row.prop.target, row.m, row.prop.how !== 'rule');
+      break;
+    }
+    case 'bank-ok-props': {
+      const rows = res.rows.filter((r) => !r.done && !r.pre && r.prop && r.prop.act !== 'fix' && r.prop.act !== 'eingang');
+      for (const r of rows) applyAction(res, r, r.prop.act, r.prop.target, r.m, r.prop.how !== 'rule');
+      break;
+    }
+    case 'bank-ok-in': {
+      const e = res.eingang[el.dataset.m];
+      markDone(res.key, res.st, e.rows.filter((r) => !r.done).map((r) => [r.tx.fp, ['eingang', null, r.m]]));
+      break;
+    }
+    case 'bank-ok-all': {
+      const g = res.fixStatus.find((x) => x.m === el.dataset.m);
+      const items = g.list.filter((x) => x.status === 'ok' && x.open);
+      for (const x of items) for (const r of x.rows.filter((y) => !y.done)) {
+        markDone(res.key, res.st, [[r.tx.fp, ['fix', x.f.id, r.m]]]);
+        if (r.prop && r.prop.how !== 'rule') learnRule(res.key, r.tx, 'fix', x.f.id);
+      }
+      break;
+    }
+    case 'bank-okfix':
+    case 'bank-newamt':
+    case 'bank-due': {
+      const g = res.fixStatus.find((x) => x.m === el.dataset.m);
+      const x = g && g.list.find((y) => y.f.id === el.dataset.id);
+      if (!x) break;
+      const f = recs[x.f.id];
+      if (a === 'bank-newamt') {
+        change('fix', x.f.id, { ...f.data, amounts: upsertFrom(f.data.amounts, x.m, Math.round(x.sum * 100) / 100) });
+        toast(`${x.f.name}: ${eur(x.sum)} ab ${monthName(x.m)}`);
+      }
+      if (a === 'bank-due') {
+        change('fix', x.f.id, { ...f.data, due: C.calMonth(x.m) });
+        toast(`${x.f.name}: Abbuchung jetzt im ${MONTHS[C.calMonth(x.m) - 1]}`);
+      }
+      for (const r of x.rows.filter((y) => !y.done)) {
+        markDone(res.key, res.st, [[r.tx.fp, ['fix', x.f.id, r.m]]]);
+        if (r.prop && r.prop.how !== 'rule') learnRule(res.key, r.tx, 'fix', x.f.id);
+      }
+      break;
+    }
+    default: break;
+  }
+}
+
 // ---------------------------------------------------------------- Ansicht: Auswertung
 const pct = (v, tot) => (tot > 0 ? `${Math.round((v / tot) * 100)} %` : '–');
 function columns(items, fmt = eur) {
@@ -1076,6 +1522,16 @@ function viewSettings() {
     </section>
 
     <section class="card">
+      <h2>Kontoauszüge</h2>
+      <label class="row"><span>Eigene Überweisungen ab dem … zählen zum Folgemonat</span><input class="money short" inputmode="numeric" data-set="bcut" value="${esc(bankCfg().cutoff)}"></label>
+      <label class="field"><span>Name des Haushaltskontos im Auszug</span><input data-set="bfix" value="${esc(bankCfg().fixAcc)}"></label>
+      <label class="field"><span>Name des Sparkontos im Auszug</span><input data-set="bspar" value="${esc(bankCfg().sparAcc)}"></label>
+      <label class="field"><span>Eigene Konten und Namen (mit Komma getrennt)</span><input data-set="bown" value="${esc(bankCfg().own.join(', '))}"></label>
+      <div class="line"><span>Gelernte Zuordnungen</span><span>${bankCfg().rules.length}</span></div>
+      ${bankCfg().rules.length ? '<button class="btn wide" data-action="bank-reset">Gelernte Zuordnungen löschen</button>' : ''}
+    </section>
+
+    <section class="card">
       <h2>Design</h2>
       <div class="seg">${[['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, l]) => `<button data-action="theme" data-v="${k}" class="${theme === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     </section>
@@ -1134,6 +1590,7 @@ document.addEventListener('change', (e) => {
   if (d.sort) { setUpref({ [d.sort]: t.value }); return; }
   if (d.action === 'month-pick') { if (C.isYm(t.value)) setMonth(t.value); return; }
   if (d.action === 'import') { importFile(t.files && t.files[0]); t.value = ''; return; }
+  if (d.action === 'bank-file') { const fl = [...(t.files || [])]; t.value = ''; if (fl.length) bankLoadFiles(fl); return; }
   const m = curMonth();
   if (d.inc !== undefined) {
     const { id, cur } = monthRec(m);
@@ -1162,6 +1619,13 @@ document.addEventListener('change', (e) => {
       const avgPrev = { ...(S().avgPrev || {}) };
       avgPrev[d.set === 'prevA' ? 'a' : 'b'] = parseMoney(t.value) || 0;
       saveSettings({ avgPrev });
+    } else if (d.set === 'bcut') {
+      const v = Math.min(31, Math.max(1, Math.round(Number(t.value) || 25)));
+      saveBank({ cutoff: v });
+    } else if (d.set === 'bfix' || d.set === 'bspar') {
+      saveBank({ [d.set === 'bfix' ? 'fixAcc' : 'sparAcc']: t.value.trim() });
+    } else if (d.set === 'bown') {
+      saveBank({ own: t.value.split(',').map((x) => x.trim()).filter(Boolean) });
     } else if (d.set === 'tg') {
       saveSettings({ tgStart: parseMoney(t.value) || 0 });
     } else if (d.set === 'hh') {
@@ -1432,6 +1896,7 @@ function fixSheet(id) {
     ${field(`Stand Rücklage zu Beginn (vor ${monthName(model.start)})`, moneyField('start', fx ? fx.start : 0))}
     ${field('Läuft aus nach', `<select name="end">${monthOptions(fx ? fx.end : '', { allowEmpty: true })}</select>`, 'Leer lassen, wenn der Posten weiterläuft')}
     ${field('Notiz', `<input name="note" value="${esc(fx ? fx.note : '')}" autocomplete="off">`)}
+    <label class="chk"><input type="checkbox" name="check" ${fx && fx.noCheck ? '' : 'checked'}> beim Kontoauszug prüfen, ob abgebucht</label>
     ${fx && (fx.amounts || []).length > 1 ? `<div class="grp">Betrags-Verlauf</div>${histRows(fx.amounts)}` : ''}
     <div class="preview"></div>
   `, (f) => {
@@ -1447,7 +1912,7 @@ function fixSheet(id) {
     change('fix', fx ? fx.id : uid('f'), {
       ...(fx || {}), id: undefined, cat, name, interval, due: interval > 1 ? Number(f.due.value) : null,
       amounts: upsertFrom(fx ? fx.amounts : [], f.from.value, amount),
-      start: parseMoney(f.start.value) || 0, end: f.end.value || null, note: f.note.value.trim(),
+      start: parseMoney(f.start.value) || 0, end: f.end.value || null, note: f.note.value.trim(), noCheck: !f.check.checked,
       order: fx ? fx.order : nextOrder(model.fix),
     });
   }, {
@@ -1524,6 +1989,9 @@ document.addEventListener('click', (e) => {
     case 'book-edit': bookSheet(null, null, el.dataset.id); break;
     case 'tg-new': tgSheet(null); break;
     case 'pot-sort': sortingPots = true; render(); break;
+    case 'bank-nocheck': { const f = recs[el.dataset.id]; if (f) { change('fix', f.id, { ...f.data, noCheck: true }); toast('Wird nicht mehr geprüft (änderbar im Posten)'); } break; }
+    case 'bank-map': case 'bank-ist': case 'bank-assign': case 'bank-ok': case 'bank-ok-props': case 'bank-ok-in':
+    case 'bank-ok-all': case 'bank-okfix': case 'bank-newamt': case 'bank-due': bankAction(a, el); break;
     case 'pot-sort-done': sortingPots = false; render(); break;
     case 'pot-move': {
       const ids = orderedPots().map((p) => p.id);
@@ -1534,6 +2002,7 @@ document.addEventListener('click', (e) => {
     }
     case 'loan-new': loanSheet(null); break;
     case 'loan-edit': loanSheet(el.dataset.id); break;
+    case 'bank-reset': if (confirm('Alle gelernten Zuordnungen löschen?')) saveBank({ rules: [] }); break;
     case 'stat-range': prefs.statRange = el.dataset.v; savePrefs(); render(); break;
     case 'cat-add': setCats((l) => l.push({ id: uid('c'), name: 'Neue Kategorie' })); break;
     case 'cat-up': setCats((l) => { const i = Number(el.dataset.i); if (i > 0) [l[i - 1], l[i]] = [l[i], l[i - 1]]; }); break;

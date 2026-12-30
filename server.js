@@ -29,7 +29,7 @@ const BUILD = (() => {
   try { walk(PUBLIC_DIR); } catch { /* egal */ }
   return h.digest('hex').slice(0, 10);
 })();
-const KINDS = ['settings', 'fix', 'pot', 'month', 'exp', 'book', 'loan', 'upref'];
+const KINDS = ['settings', 'fix', 'pot', 'month', 'exp', 'book', 'loan', 'upref', 'bank'];
 
 // ---------------------------------------------------------------- Datenbank
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -387,6 +387,7 @@ async function api(req, res, url) {
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
