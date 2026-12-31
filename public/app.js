@@ -5,6 +5,15 @@ const C = window.FinCalc;
 // ---------------------------------------------------------------- Was ist neu
 const CHANGELOG = [
   {
+    version: '1.5.1',
+    title: 'Kontoauszug übersichtlicher',
+    items: [
+      ['🗂️', 'Haushalts- und Sparkonto stehen jetzt in eigenen, aufklappbaren Blöcken.'],
+      ['💬', 'Unter jedem Knopf steht, was er macht. „Passt so“ und „abhaken“ ändern nichts an der Abrechnung.'],
+      ['↔️', 'Umbuchungen zwischen euren Konten werden nicht mehr geraten, sondern extra angezeigt.'],
+    ],
+  },
+  {
     version: '1.5.0',
     title: 'Kontoauszüge prüfen',
     items: [
@@ -978,6 +987,16 @@ function amountFit(amount, exp) {
   const rel = Math.min(1, Math.abs(a - exp) / exp);
   return a < exp ? -0.6 * rel : -rel;
 }
+function commonWords() {
+  const cnt = new Map();
+  for (const x of [...model.fix, ...model.pot]) for (const w of new Set(FB.tokens(x.name))) cnt.set(w, (cnt.get(w) || 0) + 1);
+  return new Set([...cnt.entries()].filter(([, n]) => n >= 2).map(([w]) => w));
+}
+function isTransfer(key, who) {
+  const c = bankCfg();
+  const other = key === 'fix' ? c.sparAcc : c.fixAcc;
+  return FB.norm(who) === FB.norm(other);
+}
 const personStop = () => new Set([model.persons.a, model.persons.b].flatMap((n) => FB.norm(n).split(' ')).filter(Boolean));
 // bester Vorschlag für eine Buchung
 function propose(key, st, tx, m) {
@@ -999,9 +1018,11 @@ function propose(key, st, tx, m) {
   if (best) return best;
   // 2. Namen ähnlich
   const pool = key === 'fix' ? targets.filter((y) => y.kind === 'fix') : targets.filter((y) => y.kind === 'pot');
+  if (isTransfer(key, tx.who)) return null; // Umbuchung zwischen euren Konten: nie raten
   const stop = personStop();
+  const common = commonWords();
   for (const t of pool) {
-    const sc = FB.nameScore(t.x.name, text, stop);
+    const sc = FB.nameScore(t.x.name, text, stop, common);
     if (sc < 0.5) continue;
     const score = sc + (t.kind === 'fix' ? amountFit(tx.amount, expectedFix(t.x, m)) : 0);
     if (score < 0.2) continue;
@@ -1026,9 +1047,10 @@ function analyzeStatement(st) {
   for (const tx of st.txs) {
     const m = txMonth(st, tx);
     const own = isOwn(tx.who);
-    const row = { tx, m, own, done: done[tx.fp] || null, pre: !start || m < start };
+    const row = { tx, m, own, done: done[tx.fp] || null, pre: !start || m < start, transfer: isTransfer(key, tx.who) };
     if (!row.done && !row.pre && key) {
-      if (own && tx.amount > 0) row.prop = propose(key, st, tx, m) || { act: 'eingang' };
+      if (row.transfer) row.prop = propose(key, st, tx, m); // nur gelernte Regeln
+      else if (own && tx.amount > 0) row.prop = propose(key, st, tx, m) || { act: 'eingang' };
       else row.prop = propose(key, st, tx, m);
       if (row.prop && row.prop.act === 'eingang' && !(own && tx.amount > 0)) row.prop = null;
       if (row.prop && (row.prop.act === 'out' || row.prop.act === 'back')) row.booked = alreadyBooked(row.prop.target, m, tx.amount, row.prop.act);
@@ -1133,100 +1155,119 @@ function propText(p, row) {
 function viewBank() {
   const results = bankState.list.map(analyzeStatement);
   bankState.results = results;
+  const hint = (t) => `<p class="hint">${t}</p>`;
   const body = results.map((res, si) => {
     const { st, key } = res;
     if (!key) {
-      return `<section class="card"><h2>${esc(st.account)} · ${monthName(st.month)}</h2>
-        <p class="note">Dieses Konto ist noch keinem App-Konto zugeordnet.</p>
-        <div class="actions2"><button class="btn" data-action="bank-map" data-acc="${esc(st.account)}" data-k="fix">Ist das Haushaltskonto</button>
-        <button class="btn" data-action="bank-map" data-acc="${esc(st.account)}" data-k="spar">Ist das Sparkonto</button></div>
-        <p class="muted small">Ein Girokonto (z. B. Smartkonto) wird nicht gebraucht – dann einfach ignorieren.</p></section>`;
+      return `<details class="acc acc-none"><summary><span>📄 ${esc(st.account)} · ${monthName(st.month)}</span><small>nicht benötigt</small></summary>
+        <div class="acc-body"><p class="small">Dieses Konto gehört zu keinem App-Konto. Ein Girokonto (z. B. Smartkonto) braucht ihr nicht – einfach ignorieren.</p>
+        <div class="actions2"><button class="btn small" data-action="bank-map" data-acc="${esc(st.account)}" data-k="fix">Ist das Haushaltskonto</button>
+        <button class="btn small" data-action="bank-map" data-acc="${esc(st.account)}" data-k="spar">Ist das Sparkonto</button></div></div></details>`;
     }
+    const accName = key === 'fix' ? 'Haushaltskonto' : 'Sparkonto';
+    const icon = key === 'fix' ? '🏠' : '🐷';
     const nextM = C.addMonths(st.month, 1);
     const open = res.rows.filter((r) => !r.done && !r.pre);
-    const props = open.filter((r) => r.prop && r.prop.act !== 'fix' && r.prop.act !== 'eingang');
-    const unassigned = open.filter((r) => !r.prop);
+    const transfers = open.filter((r) => r.transfer);
+    const props = open.filter((r) => !r.transfer && r.prop && r.prop.act !== 'fix' && r.prop.act !== 'eingang');
+    const unassigned = open.filter((r) => !r.transfer && !r.prop);
     const pre = res.rows.filter((r) => r.pre && !r.done);
     const doneRows = res.rows.filter((r) => r.done);
     const diff = res.istEnd - res.soll;
     const curIst = key === 'fix' ? model.month(st.month).istH : model.month(st.month).istS;
-    let html = `<section class="card"><h2>${esc(stLabel(st))}</h2>
+    const warnFix = res.fixStatus.reduce((t, g) => t + g.list.filter((x) => x.status !== 'ok' && x.open).length, 0);
+    const openCount = warnFix + props.length + unassigned.length + transfers.length + Object.values(res.eingang).filter((e) => e.rows.some((r) => !r.done)).length;
+    const sec = (title, inner) => `<div class="sub"><h3>${title}</h3>${inner}</div>`;
+    let html = '';
+    // Kontostand
+    let istBtn;
+    if (curIst !== null && Math.abs(curIst - res.istEnd) < 0.005) istBtn = '<p class="muted small">Stimmt mit deinem eingetragenen Ist-Stand überein ✓</p>';
+    else if (curIst !== null) istBtn = `<div class="line"><span>Dein eingetragener Ist-Stand</span><span>${eur(curIst)}</span></div>
+      ${hint('Du hast den Ist-Stand schon selbst eingetragen – dann nichts tun. Nur wenn du ihn durch den Wert aus dem Auszug ersetzen willst:')}
+      <button class="btn small" data-action="bank-ist" data-i="${si}">Durch Auszugswert ersetzen</button>`;
+    else istBtn = `<button class="btn wide" data-action="bank-ist" data-i="${si}">Als Ist-Stand für ${MONTHS[C.calMonth(st.month) - 1]} eintragen</button>${hint('Trägt nur den Ist-Stand ein, ändert sonst nichts.')}`;
+    html += sec(`Kontostand Ende ${MONTHS[C.calMonth(st.month) - 1]}`, `
       <div class="line"><span>Endsaldo laut Auszug</span><span>${eur(st.end)}</span></div>
       ${Math.abs(res.later) > 0.005 ? `<div class="line"><span>davon schon für ${MONTHS[C.calMonth(nextM) - 1]}</span><span>${eur(res.later)}</span></div>` : ''}
       <div class="line sum"><span>Ist Ende ${MONTHS[C.calMonth(st.month) - 1]}</span><b>${eur(res.istEnd)}</b></div>
       <div class="line"><span>Soll laut App</span><span>${eur(res.soll)}</span></div>
       <div class="line ${Math.abs(diff) < 0.005 ? 'ok' : 'warn'}"><span>Differenz</span><b>${Math.abs(diff) < 0.005 ? 'passt ✓' : eur(diff)}</b></div>
-      ${curIst !== null && Math.abs(curIst - res.istEnd) < 0.005 ? '<p class="muted small">Als Ist-Stand übernommen ✓</p>'
-        : `<button class="btn wide" data-action="bank-ist" data-i="${si}">Als Ist-Stand für ${MONTHS[C.calMonth(st.month) - 1]} übernehmen</button>`}
-    </section>`;
+      ${istBtn}`);
+    // Eingänge
     for (const [mm, e] of Object.entries(res.eingang)) {
       const ok = Math.abs(e.sum - e.expected) < 0.005;
       const openIns = e.rows.filter((r) => !r.done);
-      html += `<section class="card"><h2>Eingänge für ${monthName(mm)}</h2>
+      html += sec(`Eingänge aufs ${accName} für ${monthName(mm)}`, `
         ${e.rows.map((r) => `<button class="tapwrap" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r)}</button>`).join('')}
         <div class="line sum"><span>Summe</span><b>${eur(e.sum)}</b></div>
-        <div class="line"><span>laut Abrechnung</span><span>${eur(e.expected)}</span></div>
+        <div class="line"><span>laut Abrechnung fürs ${accName}</span><span>${eur(e.expected)}</span></div>
         <div class="line ${ok ? 'ok' : 'warn'}"><span>Differenz</span><b>${ok ? 'passt ✓' : eur(e.sum - e.expected)}</b></div>
-        ${openIns.length ? `<button class="btn wide" data-action="bank-ok-in" data-i="${si}" data-m="${mm}">Eingänge bestätigen</button>` : ''}
-      </section>`;
+        ${hint('Von wem die Überweisung kam, steht im Auszug nicht – nur „C24 Smartkonto“. Gezählt wird die Summe von euch beiden.')}
+        ${openIns.length ? `<button class="btn small" data-action="bank-ok-in" data-i="${si}" data-m="${mm}">Als geprüft abhaken</button>${hint('Hakt nur ab – ändert nichts an der Abrechnung.')}` : '<p class="muted small">Abgehakt ✓</p>'}`);
     }
+    // Fixkosten
     for (const g of res.fixStatus) {
       if (!g.list.length) continue;
       const okOpen = g.list.filter((x) => x.status === 'ok' && x.open);
-      html += `<section class="card"><h2>Fixkosten ${monthName(g.m)}${g.full ? '' : ' (bisher)'}</h2>
+      html += sec(`Fixkosten ${monthName(g.m)}${g.full ? '' : ' (bisher)'}`, `
         ${g.list.map((x) => {
-          const icon = { ok: '✓', amount: '⚠', month: '⚠', missing: '✗' }[x.status];
+          const icn = { ok: '✓', amount: '⚠', month: '⚠', missing: '✗' }[x.status];
           let info = '';
           let btns = '';
           if (x.status === 'ok') info = `${eur(x.sum)}`;
           if (x.status === 'amount') {
             info = `${eur(x.sum)} statt ${eur(x.exp)}`;
-            if (x.open) btns = `<button class="btn small" data-action="bank-newamt" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Neuen Betrag ab ${MSHORT[C.calMonth(x.m) - 1]} übernehmen</button><button class="btn small" data-action="bank-okfix" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Passt so</button>`;
+            if (x.open) btns = `<button class="btn small" data-action="bank-newamt" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">${eur(x.sum)} ab ${MSHORT[C.calMonth(x.m) - 1]} als neuen Betrag</button><button class="btn small" data-action="bank-okfix" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Passt so</button>`;
           }
           if (x.status === 'month') {
             info = `${eur(x.sum)} abgebucht, erwartet ${dueMonths(x.f).replace('fällig ', 'im ')}`;
-            if (x.open) btns = `<button class="btn small" data-action="bank-due" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Fälligkeit auf ${MONTHS[C.calMonth(x.m) - 1]}</button><button class="btn small" data-action="bank-okfix" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Passt so</button>`;
+            if (x.open) btns = `<button class="btn small" data-action="bank-due" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Abbuchung künftig im ${MONTHS[C.calMonth(x.m) - 1]}</button><button class="btn small" data-action="bank-okfix" data-i="${si}" data-id="${esc(x.f.id)}" data-m="${x.m}">Passt so</button>`;
           }
           if (x.status === 'missing') {
             info = `erwartet ${eur(x.exp)} – nicht gefunden`;
-            btns = `<button class="btn small" data-action="bank-nocheck" data-id="${esc(x.f.id)}">Läuft nicht übers Konto – nicht prüfen</button>`;
+            btns = `<button class="btn small" data-action="bank-nocheck" data-id="${esc(x.f.id)}">Läuft nicht übers Konto</button>`;
           }
-          return `<div class="fixchk st-${x.status}"><div class="line"><span><b class="ic">${icon}</b> ${esc(x.f.name)}</span><span class="small">${info}</span></div>
-            ${x.rows.length && x.status !== 'ok' ? x.rows.map((r) => `<button class="tapwrap sub" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r)}</button>`).join('') : ''}
-            ${btns ? `<div class="btnrow">${btns}</div>` : ''}</div>`;
+          const rows = x.rows.length && x.status !== 'ok' ? x.rows.map((r) => `<button class="tapwrap sub" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r, '<span class="prop muted">gehört nicht hierher? antippen</span>')}</button>`).join('') : '';
+          return `<div class="fixchk st-${x.status}"><div class="line"><span><b class="ic">${icn}</b> ${esc(x.f.name)}</span><span class="small">${info}</span></div>${rows}${btns ? `<div class="btnrow">${btns}</div>` : ''}</div>`;
         }).join('')}
-        ${okOpen.length ? `<button class="btn wide primary" data-action="bank-ok-all" data-i="${si}" data-m="${g.m}">Alle ✓ bestätigen (${okOpen.length})</button>` : ''}
-      </section>`;
+        ${hint('„Passt so“ hakt nur ab, ohne etwas zu ändern. Stimmt die Zuordnung nicht, die Buchung antippen.')}
+        ${okOpen.length ? `<button class="btn wide primary" data-action="bank-ok-all" data-i="${si}" data-m="${g.m}">Alle ✓ abhaken (${okOpen.length})</button>${hint('Hakt die passenden ab und merkt sich die Zuordnung – ändert keine Beträge.')}` : ''}`);
+    }
+    // Umbuchungen zwischen den Konten
+    if (transfers.length) {
+      html += sec('Umbuchungen zwischen euren Konten', `
+        ${hint('Geld zwischen Haushalts- und Sparkonto verschoben. Hast du das in der App schon selbst gebucht, antippen und „Ignorieren“ wählen.')}
+        ${transfers.map((r) => `<button class="tapwrap" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r, `<span class="prop muted">${r.prop ? `Vorschlag: ${propText(r.prop, r)} · ` : ''}${monthShort(r.m)}</span>`)}</button>`).join('')}`);
     }
     if (props.length) {
-      html += `<section class="card"><h2>Vorschläge</h2>
+      html += sec('Vorschläge', `
         ${props.map((r) => `<div class="propwrap"><button class="tapwrap" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r, `<span class="prop">→ ${propText(r.prop, r)} · ${monthShort(r.m)}</span>`)}</button>
-          <button class="btn small primary" data-action="bank-ok" data-i="${si}" data-fp="${esc(r.tx.fp)}">✓</button></div>`).join('')}
-        <button class="btn wide" data-action="bank-ok-props" data-i="${si}">Alle Vorschläge bestätigen</button>
-      </section>`;
+          <button class="btn small primary" data-action="bank-ok" data-i="${si}" data-fp="${esc(r.tx.fp)}" aria-label="Vorschlag übernehmen">✓</button></div>`).join('')}
+        ${hint('✓ übernimmt den Vorschlag und legt die Entnahme bzw. Rückbuchung im Topf an. Passt er nicht: Buchung antippen.')}`);
     }
     if (unassigned.length) {
-      html += `<section class="card"><h2>Noch zuordnen (${unassigned.length})</h2>
-        <p class="muted small">Antippen und auswählen, was es ist. Die App merkt es sich für die nächsten Monate.</p>
-        ${unassigned.map((r) => `<button class="tapwrap" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r, `<span class="prop muted">${monthShort(r.m)}</span>`)}</button>`).join('')}
-      </section>`;
+      html += sec(`Noch zuordnen (${unassigned.length})`, `
+        ${hint('Antippen und auswählen, was es ist. Erst dann ändert sich etwas.')}
+        ${unassigned.map((r) => `<button class="tapwrap" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r, `<span class="prop muted">${monthShort(r.m)}</span>`)}</button>`).join('')}`);
     }
     if (pre.length || doneRows.length) {
-      html += `<section class="card"><details><summary class="muted">${pre.length ? `${pre.length} Buchungen vor dem Startmonat (nur Info)` : ''}${pre.length && doneRows.length ? ' · ' : ''}${doneRows.length ? `${doneRows.length} erledigt` : ''}</summary>
+      html += `<details class="sub"><summary class="muted small">${pre.length ? `${pre.length} Buchungen vor dem Startmonat – zählen nicht, nichts zu tun` : ''}${pre.length && doneRows.length ? ' · ' : ''}${doneRows.length ? `${doneRows.length} erledigt` : ''}</summary>
         ${[...doneRows.map((r) => ({ r, t: `✓ ${propText({ act: r.done[0], target: r.done[1] })}` })), ...pre.map((r) => ({ r, t: 'vor Startmonat' }))]
           .map(({ r, t }) => `<button class="tapwrap" data-action="bank-assign" data-i="${si}" data-fp="${esc(r.tx.fp)}">${txLine(r, `<span class="prop muted">${t}</span>`)}</button>`).join('')}
-      </details></section>`;
+      </details>`;
     }
-    return html;
+    return `<details class="acc acc-${key}" ${bankState.closed && bankState.closed[`${key}${st.month}`] ? '' : 'open'} data-acckey="${key}${st.month}">
+      <summary><span>${icon} ${accName} · ${monthName(st.month)}</span><small>${openCount ? `${openCount} offen` : 'alles erledigt ✓'}</small></summary>
+      <div class="acc-body">${html}</div></details>`;
   }).join('');
   return `${header('Kontoauszug prüfen', { back: true })}
   <div class="content">
     <section class="card">
-      <p class="small">C24-Kontoauszüge (PDF) vom Haushalts- und Sparkonto auswählen. Sie werden nur hier auf dem Gerät gelesen und nicht gespeichert.</p>
+      <p class="small"><b>Diese Seite ändert nichts, solange du keinen Knopf drückst.</b> Die Auszüge werden nur hier auf dem Gerät gelesen und nicht gespeichert.</p>
       <label class="btn wide primary">📄 Kontoauszug auswählen<input type="file" accept="application/pdf,.pdf" multiple data-action="bank-file" hidden></label>
       ${bankState.busy ? '<p class="muted small center">Wird gelesen …</p>' : ''}
       ${bankState.error ? `<p class="err">${esc(bankState.error)}</p>` : ''}
-      ${bankState.list.length ? `<p class="muted small">Eigene Überweisungen ab dem ${bankCfg().cutoff}. zählen zur Abrechnung des Folgemonats.</p>` : ''}
+      ${bankState.list.length ? hint(`Eigene Überweisungen ab dem ${bankCfg().cutoff}. zählen zur Abrechnung des Folgemonats.`) : ''}
     </section>
     ${body}
   </div>`;
@@ -1242,7 +1283,7 @@ function bankAssignSheet(res, row) {
   const fixOpts = model.fix.map((f) => `<option value="${esc(f.id)}">${esc(f.name)}${Number(f.interval) === 0 ? ' (Rücklage)' : ''}</option>`).join('');
   const potOpts = orderedPots().map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   const rlOpts = model.fix.filter((f) => Number(f.interval) !== 1).map((f) => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join('');
-  const acts = [['fix', 'Fixkosten-Abbuchung'], ['out', 'Entnahme'], ['back', 'Zurück in Topf'], ['eingang', 'Eingang'], ['ignore', 'Ignorieren']]
+  const acts = [['fix', 'Abbuchung Posten'], ['out', 'Entnahme'], ['back', 'Zurück in Topf'], ['eingang', 'Eingang'], ['ignore', 'Ignorieren']]
     .filter(([k]) => (k === 'eingang' ? tx.amount > 0 : true) && (k === 'fix' ? res.key === 'fix' : true));
   openSheet('Buchung zuordnen', `
     ${txLine(row)}
@@ -1250,7 +1291,7 @@ function bankAssignSheet(res, row) {
     <div class="tgt-fix">${field('Posten', `<select name="tfix">${fixOpts}</select>`)}</div>
     <div class="tgt-pot">${field('Topf / Rücklage', `<select name="tpot"><optgroup label="Spartöpfe">${potOpts}</optgroup><optgroup label="Rücklagen Fixkosten">${rlOpts}</optgroup></select>`)}</div>
     ${field('Abrechnungsmonat', `<select name="month">${monthOptions(row.m)}</select>`)}
-    <label class="chk"><input type="checkbox" name="learn" checked> künftig automatisch so zuordnen</label>
+    <label class="chk"><input type="checkbox" name="learn" ${cur.act === 'ignore' || row.transfer ? '' : 'checked'}> künftig automatisch so zuordnen</label>
     ${row.done ? '<p class="muted small">Schon erledigt. Eine neue Zuordnung legt eine Entnahme ggf. zusätzlich an – alte Buchung im Topf bei Bedarf löschen.</p>' : ''}
     <div class="preview"></div>
   `, (f) => {
@@ -1266,7 +1307,13 @@ function bankAssignSheet(res, row) {
       const act = f.act.value;
       $('.tgt-fix', f).hidden = act !== 'fix';
       $('.tgt-pot', f).hidden = !(act === 'out' || act === 'back');
-      return act === 'out' ? '<small>Legt im Topf eine Entnahme an.</small>' : act === 'back' ? '<small>Bucht den Betrag als Korrektur zurück in den Topf (zählt nicht als Überweisung).</small>' : '';
+      return {
+        fix: '<small>Hakt die Buchung als Abbuchung dieses Postens ab. Ändert keine Beträge.</small>',
+        out: '<small>Legt im gewählten Topf eine Entnahme an.</small>',
+        back: '<small>Bucht den Betrag als Korrektur zurück in den Topf (zählt nicht als Überweisung).</small>',
+        eingang: '<small>Zählt als Eingang für die Abrechnung. Ändert nichts.</small>',
+        ignore: '<small>Hakt nur ab, ändert nichts – z. B. wenn du es schon von Hand gebucht hast.</small>',
+      }[act] || '';
     },
   });
   setTimeout(() => {
@@ -1331,7 +1378,7 @@ function bankAction(a, el) {
       }
       for (const r of x.rows.filter((y) => !y.done)) {
         markDone(res.key, res.st, [[r.tx.fp, ['fix', x.f.id, r.m]]]);
-        if (r.prop && r.prop.how !== 'rule') learnRule(res.key, r.tx, 'fix', x.f.id);
+        if (a !== 'bank-okfix' && r.prop && r.prop.how !== 'rule') learnRule(res.key, r.tx, 'fix', x.f.id);
       }
       break;
     }
@@ -2061,6 +2108,13 @@ document.addEventListener('pointerdown', (e) => {
   document.addEventListener('pointercancel', up);
   raf = requestAnimationFrame(tick);
 });
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (d && d.classList && d.classList.contains('acc') && d.dataset.acckey) {
+    bankState.closed = bankState.closed || {};
+    bankState.closed[d.dataset.acckey] = !d.open;
+  }
+}, true);
 window.addEventListener('hashchange', () => {
   sortingPots = false; closeSheet(); render(); $('#main').scrollTop = 0; window.scrollTo(0, 0); });
 

@@ -96,14 +96,15 @@
     while (i < a.length && i < b.length && a[i] === b[i]) i++;
     return i >= 5;
   }
-  function nameScore(name, text, extraStop) {
+  // common: Wörter, die in mehreren Posten-/Topfnamen vorkommen (z. B. „Kinder“) – zählen nicht allein
+  function nameScore(name, text, extraStop, common) {
     const nt = tokens(name).filter((w) => !(extraStop && extraStop.has(w)));
     const tt = tokens(text);
     const flat = norm(text).replace(/ /g, '');
     let hit = 0;
     let strong = false;
     for (const w of nt) {
-      if (tt.some((t) => wordHit(w, t)) || (w.length >= 6 && flat.includes(w))) { hit++; if (w.length >= 4 || nt.length === 1) strong = true; }
+      if (tt.some((t) => wordHit(w, t)) || (w.length >= 6 && flat.includes(w))) { hit++; if ((w.length >= 4 || nt.length === 1) && !(common && common.has(w))) strong = true; }
     }
     return nt.length && strong ? Math.max(0.5, hit / nt.length) : 0;
   }
