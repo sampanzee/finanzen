@@ -5,6 +5,16 @@ const C = window.FinCalc;
 // ---------------------------------------------------------------- Was ist neu
 const CHANGELOG = [
   {
+    version: '1.6.0',
+    title: 'Offene Posten',
+    items: [
+      ['📌', 'Fällige Abbuchungen, die im Kontoauszug fehlen, bleiben als „offene Posten“ stehen – oben auf der Prüf-Seite, mit Hinweis auf der Monatsseite.'],
+      ['🔍', '„Buchung suchen“: vom offenen Posten aus die passende Abbuchung aus den geladenen Auszügen auswählen.'],
+      ['⏰', 'Kommt eine Abbuchung einen Monat später, schlägt die App sie dem offenen Posten des Vormonats vor.'],
+      ['✔️', '„Bezahlt, aber anders“ und „Entfällt diesmal“ haken einen Posten von Hand ab.'],
+    ],
+  },
+  {
     version: '1.5.1',
     title: 'Kontoauszug übersichtlicher',
     items: [
@@ -455,6 +465,7 @@ function viewMonth() {
       ${kontoBlock('Haushaltskonto', r.sollH, r.istH, 'istH')}
       ${kontoBlock('Sparkonto', r.sollS, r.istS, 'istS')}
       <div class="line"><span class="muted">Dazu auf Tagesgeld</span><span>${eur(r.tagesgeld)}</span></div>
+      ${openItems().length ? `<a class="line warn tap" href="#/auszug"><span>⚠ ${openItems().length} ${openItems().length === 1 ? 'Abbuchung' : 'Abbuchungen'} noch nicht abgehakt</span><b>ansehen ›</b></a>` : ''}
       <a class="btn wide" href="#/auszug">📄 Kontoauszug prüfen</a>
     </section>
   </div>`;
@@ -947,6 +958,7 @@ async function bankLoadFiles(files) {
       if (!st.month || !st.txs.length) throw new Error(`„${f.name}“ sieht nicht wie ein C24-Kontoauszug aus.`);
       bankState.list = bankState.list.filter((x) => !(x.account === st.account && x.month === st.month));
       bankState.list.push(st);
+      if (acctKey(st) === 'fix' && model.start && st.month >= model.start) markSeen(st.month);
     }
     bankState.list.sort((a, b) => a.month.localeCompare(b.month) || a.account.localeCompare(b.account));
   } catch (e) {
@@ -1039,6 +1051,43 @@ function alreadyBooked(target, m, amount, act) {
   return model.book.some((b) => b.target === target && b.month === m && Math.abs(Math.abs(Number(b.amount)) - Math.abs(amount)) < 0.005
     && ((act === 'out' && b.type === 'out') || (act === 'back' && (b.type === 'adj' || b.type === 'in'))));
 }
+// ---------------- offene Posten (fällig, aber noch nicht im Auszug gefunden)
+const SETTLE_ID = 'bk-settle';
+function settleRec() { return (recs[SETTLE_ID] && recs[SETTLE_ID].data) || {}; }
+function setSettle(patch) { change('bank', SETTLE_ID, { ...settleRec(), ...patch }); }
+function paidFix() {
+  const set = new Set();
+  for (const r of Object.values(recs)) {
+    if (r.kind !== 'bank' || !r.id.startsWith('bk-fix-')) continue;
+    for (const v of Object.values((r.data && r.data.fps) || {})) if (v && v[0] === 'fix' && v[1]) set.add(`${v[1]}|${v[2]}`);
+  }
+  return set;
+}
+function openItems() {
+  if (!model || !model.start) return [];
+  const s = settleRec();
+  const seen = (s.seen || []).filter((m) => m >= model.start).sort();
+  const items = s.items || {};
+  const paid = paidFix();
+  const out = [];
+  for (const f of model.fix) {
+    if (f.noCheck || !(Number(f.interval) > 0)) continue;
+    for (const m of seen) {
+      const info = model.fixInfo(f, m);
+      if (!info.due || !info.amount) continue;
+      const k = `${f.id}|${m}`;
+      if (paid.has(k) || items[k]) continue;
+      out.push({ f, m, exp: info.amount, key: k });
+    }
+  }
+  return out.sort((a, b) => a.m.localeCompare(b.m) || String(a.f.name).localeCompare(String(b.f.name), 'de'));
+}
+function markSeen(month) {
+  const s = settleRec();
+  const seen = s.seen || [];
+  if (!seen.includes(month)) setSettle({ seen: [...seen, month].sort() });
+}
+
 function analyzeStatement(st) {
   const key = acctKey(st);
   const done = key ? doneMap(key, st) : {};
@@ -1058,6 +1107,17 @@ function analyzeStatement(st) {
     res.rows.push(row);
   }
   if (!key) return res;
+  // verspätete Abbuchung → offener Posten eines Vormonats
+  if (key === 'fix') {
+    const open = openItems();
+    for (const r of res.rows) {
+      if (r.done || r.pre || !r.prop || r.prop.act !== 'fix') continue;
+      const f = model.fix.find((x) => x.id === r.prop.target);
+      if (!f || model.fixInfo(f, r.m).due) continue;
+      const o = open.find((x) => x.f.id === f.id && x.m < r.m);
+      if (o) { r.lateFor = o.m; r.m = o.m; }
+    }
+  }
   // Eingänge je Abrechnungsmonat
   const nextM = C.addMonths(st.month, 1);
   for (const mm of [st.month, nextM]) {
@@ -1090,7 +1150,7 @@ function analyzeStatement(st) {
         const exp = info.due && iv > 0 ? info.amount : 0;
         if (!rows.length && !exp) continue;
         if (!rows.length && f.noCheck) continue;
-        if (!rows.length && !full) continue;
+        if (!rows.length) continue; // fehlende stehen unter „Offene Posten“
         let status;
         const tol = Math.max(1, Math.abs(exp) * 0.05);
         if (!rows.length) status = 'missing';
@@ -1269,8 +1329,69 @@ function viewBank() {
       ${bankState.error ? `<p class="err">${esc(bankState.error)}</p>` : ''}
       ${bankState.list.length ? hint(`Eigene Überweisungen ab dem ${bankCfg().cutoff}. zählen zur Abrechnung des Folgemonats.`) : ''}
     </section>
+    ${openSection(results)}
     ${body}
   </div>`;
+}
+function openSection(results) {
+  const items = openItems();
+  // gerade im geladenen Auszug gefundene Buchungen
+  const found = (o) => {
+    for (const [i, res] of results.entries()) {
+      for (const r of res.rows) if (!r.done && r.prop && r.prop.act === 'fix' && r.prop.target === o.f.id && r.m === o.m) return { i, r };
+    }
+    return null;
+  };
+  const list = items.map((o) => ({ o, hit: found(o) }));
+  const late = list.filter((x) => x.hit && x.hit.r.lateFor);
+  const rest = list.filter((x) => !(x.hit && !x.hit.r.lateFor));
+  const foundN = list.length - rest.length;
+  if (!rest.length && !late.length) return foundN ? `<section class="card openposten"><p class="small">${foundN} fällige Abbuchungen wurden im Auszug gefunden – unten bei „Fixkosten“ abhaken.</p></section>` : '';
+  return `<section class="card openposten">
+    <h2>Offene Posten (${rest.length})</h2>
+    ${foundN ? `<p class="small">Weitere ${foundN} wurden im Auszug gefunden – unten bei „Fixkosten“ abhaken.</p>` : ''}
+    <p class="hint">Fällige Abbuchungen, die in den bisher geprüften Auszügen noch nicht gefunden wurden. Sie bleiben hier stehen, bis sie erledigt sind.</p>
+    ${rest.map(({ o, hit }) => `<div class="openitem">
+      <div class="line"><span><b>${esc(o.f.name)}</b><small>fällig ${monthName(o.m)}</small></span><b>${eur(o.exp)}</b></div>
+      ${hit && hit.r.lateFor ? `<div class="latehit">${txLine(hit.r, '<span class="prop">verspätet gefunden – gehört zu diesem Posten</span>')}
+        <button class="btn small primary" data-action="open-late" data-i="${hit.i}" data-fp="${esc(hit.r.tx.fp)}" data-id="${esc(o.f.id)}" data-m="${o.m}">Zuordnen</button></div>` : ''}
+      <div class="btnrow">
+        <button class="btn small" data-action="open-find" data-id="${esc(o.f.id)}" data-m="${o.m}">🔍 Buchung suchen</button>
+        <button class="btn small" data-action="open-paid" data-k="${esc(o.key)}">Bezahlt, aber anders</button>
+        <button class="btn small" data-action="open-skip" data-k="${esc(o.key)}">Entfällt diesmal</button>
+      </div></div>`).join('')}
+    <p class="hint">„Bezahlt, aber anders“ und „Entfällt diesmal“ haken nur ab und ändern nichts an Beträgen oder Töpfen.</p>
+  </section>`;
+}
+function openFindSheet(fid, m) {
+  const f = model.fix.find((x) => x.id === fid);
+  if (!f) return;
+  const exp = model.fixInfo(f, m).amount;
+  const cands = [];
+  for (const [i, res] of (bankState.results || []).entries()) {
+    if (res.key !== 'fix') continue;
+    for (const r of res.rows) {
+      if (r.done || r.pre || r.tx.amount >= 0) continue;
+      cands.push({ i, r, d: Math.abs(Math.abs(r.tx.amount) - exp) });
+    }
+  }
+  cands.sort((a, b) => a.d - b.d);
+  if (!cands.length) {
+    openSheet(`${f.name} · ${monthName(m)}`, `<p>Zum Suchen erst den passenden Kontoauszug vom Haushaltskonto oben auswählen – die App sucht dann in allen geladenen Auszügen.</p>`, () => {}, { saveLabel: 'OK' });
+    return;
+  }
+  openSheet(`${f.name} · erwartet ${eur(exp)}`, `
+    <p class="hint">Noch nicht zugeordnete Abbuchungen aus den geladenen Auszügen, die passendsten zuerst. Eine auswählen:</p>
+    <div class="pick">${cands.slice(0, 30).map((c, k) => `<label class="pickrow"><input type="radio" name="pick" value="${k}" ${k ? '' : 'checked'}>${txLine(c.r)}</label>`).join('')}</div>
+    <label class="chk"><input type="checkbox" name="learn" checked> künftig automatisch so zuordnen</label>
+  `, (form) => {
+    const c = cands[Number(form.pick.value)];
+    if (!c) throw new Error('Bitte eine Buchung auswählen');
+    const res = bankState.results[c.i];
+    bankState.override[c.r.tx.fp] = m;
+    applyAction(res, c.r, 'fix', f.id, m, form.learn.checked);
+    toast(`${f.name} für ${monthName(m)} zugeordnet`);
+  }, { saveLabel: 'Zuordnen' });
 }
 function bankFindRow(i, fpv) {
   const res = bankState.results && bankState.results[Number(i)];
@@ -2037,6 +2158,20 @@ document.addEventListener('click', (e) => {
     case 'tg-new': tgSheet(null); break;
     case 'pot-sort': sortingPots = true; render(); break;
     case 'bank-nocheck': { const f = recs[el.dataset.id]; if (f) { change('fix', f.id, { ...f.data, noCheck: true }); toast('Wird nicht mehr geprüft (änderbar im Posten)'); } break; }
+    case 'open-find': openFindSheet(el.dataset.id, el.dataset.m); break;
+    case 'open-paid': case 'open-skip': {
+      const items = { ...(settleRec().items || {}) };
+      items[el.dataset.k] = a === 'open-paid' ? 'paid' : 'skip';
+      setSettle({ items });
+      toast(a === 'open-paid' ? 'Als bezahlt abgehakt' : 'Entfällt diesmal');
+      break;
+    }
+    case 'open-late': {
+      const res = bankState.results && bankState.results[Number(el.dataset.i)];
+      const row = res && res.rows.find((r) => r.tx.fp === el.dataset.fp);
+      if (row) { applyAction(res, row, 'fix', el.dataset.id, el.dataset.m, false); toast('Zugeordnet'); }
+      break;
+    }
     case 'bank-map': case 'bank-ist': case 'bank-assign': case 'bank-ok': case 'bank-ok-props': case 'bank-ok-in':
     case 'bank-ok-all': case 'bank-okfix': case 'bank-newamt': case 'bank-due': bankAction(a, el); break;
     case 'pot-sort-done': sortingPots = false; render(); break;
